@@ -1,0 +1,625 @@
+package com.example.data.repository
+
+import android.content.Context
+import com.example.core.util.Formatters
+import com.example.data.local.ActivityEventEntity
+import com.example.data.local.AppDatabase
+import com.example.data.local.DeviceEntity
+import com.example.data.local.LocationPointEntity
+import com.example.data.local.PreferencesStore
+import com.example.data.model.ActivityEvent
+import com.example.data.model.AppSettings
+import com.example.data.model.AuthSession
+import com.example.data.model.ChildDevice
+import com.example.data.model.ChildNotification
+import com.example.data.model.ConnectionState
+import com.example.data.model.EmergencyUnlockCode
+import com.example.data.model.IceServerConfig
+import com.example.data.model.LicenseInfo
+import com.example.data.model.LicenseStatus
+import com.example.data.model.LocationPoint
+import com.example.data.model.PairingCode
+import com.example.data.model.UiResult
+import com.example.data.remote.ActivateLicenseRequest
+import com.example.data.remote.ChildDeviceDto
+import com.example.data.remote.GuardPinRequest
+import com.example.data.remote.GuardToggleRequest
+import com.example.data.remote.LicenseDto
+import com.example.data.remote.LoginRequest
+import com.example.data.remote.RefreshRequest
+import com.example.data.remote.RegisterRequest
+import com.example.data.remote.SignalEvent
+import com.example.data.remote.VpsClientFactory
+import com.example.data.webrtc.WebRtcSessionManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.IOException
+
+class NirapodRepository(
+    context: Context,
+) {
+    private val db = AppDatabase.getInstance(context)
+    val prefs = PreferencesStore(context)
+    private val clientFactory: VpsClientFactory = VpsClientFactory(
+        tokenProvider = { prefs.getAccessToken() },
+        tokenRefresher = { baseUrl -> refreshAccessToken(baseUrl) },
+    )
+    val signaling = com.example.data.remote.SignalingClient(clientFactory.createOkHttpForWebSocket())
+    val webRtc = WebRtcSessionManager(context)
+
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    val authSession: Flow<AuthSession> = prefs.authSession
+    val licenseInfo: Flow<LicenseInfo> = prefs.licenseInfo
+    val appSettings: Flow<AppSettings> = prefs.appSettings
+    val connectionState: StateFlow<ConnectionState> = signaling.connectionState
+    val signalEvents: SharedFlow<SignalEvent> = signaling.events
+
+    val devices: Flow<List<ChildDevice>> = db.deviceDao().observeAll().map { list ->
+        list.map { it.toDomain() }
+    }
+
+    val recentEvents: Flow<List<ActivityEvent>> = db.activityEventDao().observeRecent().map { list ->
+        list.map { it.toDomain() }
+    }
+
+    init {
+        repoScope.launch {
+            signaling.events.collect { event ->
+                handleSignalEvent(event)
+            }
+        }
+        repoScope.launch {
+            val session = prefs.authSession.first()
+            if (session.isAuthenticated) {
+                val token = prefs.getAccessToken()
+                if (token.isNotEmpty()) {
+                    signaling.connect(session.vpsBaseUrl, token)
+                }
+            }
+        }
+    }
+
+    fun observeLocationHistory(deviceId: String, sinceMs: Long): Flow<List<LocationPoint>> {
+        return db.locationDao().observeForDeviceSince(deviceId, sinceMs).map { list ->
+            list.map { it.toDomain() }
+        }
+    }
+
+    private suspend fun handleSignalEvent(event: SignalEvent) {
+        when (event) {
+            is SignalEvent.DevicePaired -> {
+                db.activityEventDao().insert(
+                    ActivityEventEntity(
+                        deviceId = event.deviceId,
+                        category = "pairing",
+                        title = "Device paired",
+                        detail = "${event.name} joined your family account.",
+                        createdAt = System.currentTimeMillis(),
+                    ),
+                )
+                refreshDevices()
+            }
+            is SignalEvent.DeviceStatus -> {
+                val existing = db.deviceDao().getById(event.deviceId)
+                if (existing != null) {
+                    db.deviceDao().upsert(
+                        existing.copy(
+                            isOnline = event.isOnline,
+                            batteryPercent = event.batteryPercent,
+                            isCharging = event.isCharging,
+                            signalQuality = event.signalQuality,
+                            deviceAdminActive = event.deviceAdminActive,
+                            lastSeenAt = event.timestampMs,
+                        ),
+                    )
+                }
+            }
+            is SignalEvent.LocationUpdate -> {
+                val existing = db.deviceDao().getById(event.deviceId)
+                if (existing != null) {
+                    db.deviceDao().upsert(
+                        existing.copy(
+                            latitude = event.latitude,
+                            longitude = event.longitude,
+                            accuracyMeters = event.accuracyMeters,
+                            speedMps = event.speedMps,
+                            addressLabel = event.addressLabel ?: existing.addressLabel,
+                            locationUpdatedAt = event.recordedAtMs,
+                            lastSeenAt = maxOf(existing.lastSeenAt, event.recordedAtMs),
+                        ),
+                    )
+                }
+                db.locationDao().insert(
+                    LocationPointEntity(
+                        deviceId = event.deviceId,
+                        latitude = event.latitude,
+                        longitude = event.longitude,
+                        accuracyMeters = event.accuracyMeters,
+                        speedMps = event.speedMps,
+                        addressLabel = event.addressLabel,
+                        recordedAt = event.recordedAtMs,
+                    ),
+                )
+                val sevenDaysAgo = System.currentTimeMillis() - 7L * 24L * 3_600_000L
+                db.locationDao().pruneOlderThan(sevenDaysAgo)
+            }
+            else -> Unit
+        }
+    }
+
+    suspend fun testVpsConnection(rawUrl: String): UiResult<Long> = withContext(Dispatchers.IO) {
+        val normalized = Formatters.normalizeVpsUrl(rawUrl)
+            ?: return@withContext UiResult.Error(
+                "Enter a valid HTTPS server URL (e.g. https://api.yourdomain.com).",
+            )
+        runCatching {
+            val service = clientFactory.getService(normalized)
+            val start = System.currentTimeMillis()
+            val response = service.health()
+            val latencyMs = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            if (response.isSuccessful) {
+                prefs.saveVpsUrl(normalized, latencyMs)
+                UiResult.Success(latencyMs)
+            } else {
+                UiResult.Error("Server responded with HTTP ${response.code()}", response.code())
+            }
+        }.getOrElse { ex ->
+            UiResult.Error(friendlyNetworkError(ex))
+        }
+    }
+
+    suspend fun login(rawUrl: String, email: String, password: String): UiResult<Unit> =
+        withContext(Dispatchers.IO) {
+            val normalized = Formatters.normalizeVpsUrl(rawUrl)
+                ?: return@withContext UiResult.Error("Enter a valid HTTPS server URL first.")
+            runCatching {
+                val service = clientFactory.getService(normalized)
+                val response = service.login(LoginRequest(email.trim(), password))
+                if (response.isSuccessful && response.body() != null) {
+                    val body = response.body()!!
+                    prefs.saveAuth(
+                        vpsBaseUrl = normalized,
+                        email = body.parentEmail,
+                        name = body.parentName,
+                        accessToken = body.accessToken,
+                        refreshToken = body.refreshToken,
+                    )
+                    body.license?.let { prefs.saveLicense(it.toDomain()) }
+                    signaling.connect(normalized, body.accessToken)
+                    refreshDevices()
+                    UiResult.Success(Unit)
+                } else {
+                    UiResult.Error(
+                        clientFactory.parseError(response.errorBody()?.string(), "Invalid email or password."),
+                        response.code(),
+                    )
+                }
+            }.getOrElse { ex ->
+                UiResult.Error(friendlyNetworkError(ex))
+            }
+        }
+
+    suspend fun register(rawUrl: String, name: String, email: String, password: String): UiResult<Unit> =
+        withContext(Dispatchers.IO) {
+            val normalized = Formatters.normalizeVpsUrl(rawUrl)
+                ?: return@withContext UiResult.Error("Enter a valid HTTPS server URL first.")
+            runCatching {
+                val service = clientFactory.getService(normalized)
+                val response = service.register(RegisterRequest(name.trim(), email.trim(), password))
+                if (response.isSuccessful && response.body() != null) {
+                    val body = response.body()!!
+                    prefs.saveAuth(
+                        vpsBaseUrl = normalized,
+                        email = body.parentEmail,
+                        name = body.parentName,
+                        accessToken = body.accessToken,
+                        refreshToken = body.refreshToken,
+                    )
+                    body.license?.let { prefs.saveLicense(it.toDomain()) }
+                    signaling.connect(normalized, body.accessToken)
+                    UiResult.Success(Unit)
+                } else {
+                    UiResult.Error(
+                        clientFactory.parseError(response.errorBody()?.string(), "Could not create account."),
+                        response.code(),
+                    )
+                }
+            }.getOrElse { ex ->
+                UiResult.Error(friendlyNetworkError(ex))
+            }
+        }
+
+    suspend fun refreshDevices(): UiResult<List<ChildDevice>> = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+        runCatching {
+            val response = clientFactory.getService(url).getDevices()
+            if (response.isSuccessful && response.body() != null) {
+                val mapped = response.body()!!.map { it.toEntity() }
+                if (mapped.isEmpty()) {
+                    db.deviceDao().clearAll()
+                } else {
+                    db.deviceDao().deleteNotIn(mapped.map { it.id })
+                    db.deviceDao().upsertAll(mapped)
+                }
+                prefs.saveLastSync()
+                UiResult.Success(mapped.map { it.toDomain() })
+            } else {
+                UiResult.Error(
+                    clientFactory.parseError(response.errorBody()?.string(), "Unable to sync devices."),
+                    response.code(),
+                )
+            }
+        }.getOrElse { ex ->
+            UiResult.Error(friendlyNetworkError(ex))
+        }
+    }
+
+    suspend fun createPairingCode(): UiResult<PairingCode> = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+        runCatching {
+            val response = clientFactory.getService(url).createPairingCode()
+            if (response.isSuccessful && response.body() != null) {
+                val body = response.body()!!
+                UiResult.Success(PairingCode(body.code, body.qrPayload, body.expiresAtMs))
+            } else {
+                UiResult.Error(
+                    clientFactory.parseError(response.errorBody()?.string(), "Could not generate pairing code."),
+                    response.code(),
+                )
+            }
+        }.getOrElse { ex ->
+            UiResult.Error(friendlyNetworkError(ex))
+        }
+    }
+
+    suspend fun unpairDevice(deviceId: String): UiResult<Unit> = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+        runCatching {
+            val response = clientFactory.getService(url).unpairDevice(deviceId)
+            if (response.isSuccessful) {
+                db.deviceDao().deleteById(deviceId)
+                UiResult.Success(Unit)
+            } else {
+                UiResult.Error(
+                    clientFactory.parseError(response.errorBody()?.string(), "Failed to unpair device."),
+                    response.code(),
+                )
+            }
+        }.getOrElse { ex ->
+            UiResult.Error(friendlyNetworkError(ex))
+        }
+    }
+
+    suspend fun refreshLocationHistory(deviceId: String, range: String = "24h"): UiResult<Unit> =
+        withContext(Dispatchers.IO) {
+            val url = prefs.getVpsUrl()
+            if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+            runCatching {
+                val response = clientFactory.getService(url).getLocationHistory(deviceId, range)
+                if (response.isSuccessful && response.body() != null) {
+                    val sinceMs = if (range == "today") {
+                        System.currentTimeMillis() - 12L * 3_600_000L
+                    } else {
+                        System.currentTimeMillis() - 24L * 3_600_000L
+                    }
+                    val entities = response.body()!!.map {
+                        LocationPointEntity(
+                            deviceId = deviceId,
+                            latitude = it.latitude,
+                            longitude = it.longitude,
+                            accuracyMeters = it.accuracyMeters,
+                            speedMps = it.speedMps,
+                            addressLabel = it.addressLabel,
+                            recordedAt = it.recordedAtMs,
+                        )
+                    }
+                    db.locationDao().replaceRange(deviceId, sinceMs)
+                    db.locationDao().insertAll(entities)
+                    UiResult.Success(Unit)
+                } else {
+                    UiResult.Error(
+                        clientFactory.parseError(response.errorBody()?.string(), "Failed to load route history."),
+                        response.code(),
+                    )
+                }
+            }.getOrElse { ex ->
+                UiResult.Error(friendlyNetworkError(ex))
+            }
+        }
+
+    suspend fun toggleAntiUninstall(deviceId: String, enabled: Boolean): UiResult<Unit> =
+        withContext(Dispatchers.IO) {
+            val url = prefs.getVpsUrl()
+            if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+            runCatching {
+                val response = clientFactory.getService(url)
+                    .toggleAntiUninstall(deviceId, GuardToggleRequest(enabled))
+                if (response.isSuccessful && response.body() != null) {
+                    val status = response.body()!!
+                    val existing = db.deviceDao().getById(deviceId)
+                    if (existing != null) {
+                        db.deviceDao().upsert(
+                            existing.copy(
+                                antiUninstallEnabled = status.antiUninstallEnabled,
+                                pinConfigured = status.pinConfigured,
+                                pinUpdatedAt = status.pinUpdatedAtMs,
+                            ),
+                        )
+                    }
+                    db.activityEventDao().insert(
+                        ActivityEventEntity(
+                            deviceId = deviceId,
+                            category = "guard",
+                            title = if (enabled) "Anti-uninstall enabled" else "Anti-uninstall paused",
+                            detail = "Protection policy updated.",
+                            createdAt = System.currentTimeMillis(),
+                        ),
+                    )
+                    UiResult.Success(Unit)
+                } else {
+                    UiResult.Error(
+                        clientFactory.parseError(response.errorBody()?.string(), "Could not update lock policy."),
+                        response.code(),
+                    )
+                }
+            }.getOrElse { ex ->
+                UiResult.Error(friendlyNetworkError(ex))
+            }
+        }
+
+    suspend fun updateGuardPin(deviceId: String, pin: String): UiResult<Unit> =
+        withContext(Dispatchers.IO) {
+            val url = prefs.getVpsUrl()
+            if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+            runCatching {
+                val response = clientFactory.getService(url).updateGuardPin(deviceId, GuardPinRequest(pin))
+                if (response.isSuccessful && response.body() != null) {
+                    val status = response.body()!!
+                    val existing = db.deviceDao().getById(deviceId)
+                    if (existing != null) {
+                        db.deviceDao().upsert(
+                            existing.copy(
+                                pinConfigured = status.pinConfigured,
+                                pinUpdatedAt = status.pinUpdatedAtMs,
+                            ),
+                        )
+                    }
+                    UiResult.Success(Unit)
+                } else {
+                    UiResult.Error(
+                        clientFactory.parseError(response.errorBody()?.string(), "Failed to update Child PIN."),
+                        response.code(),
+                    )
+                }
+            }.getOrElse { ex ->
+                UiResult.Error(friendlyNetworkError(ex))
+            }
+        }
+
+    suspend fun generateEmergencyUnlockCode(deviceId: String): UiResult<EmergencyUnlockCode> =
+        withContext(Dispatchers.IO) {
+            val url = prefs.getVpsUrl()
+            if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+            runCatching {
+                val response = clientFactory.getService(url).generateEmergencyUnlockCode(deviceId)
+                if (response.isSuccessful && response.body() != null) {
+                    val body = response.body()!!
+                    UiResult.Success(EmergencyUnlockCode(body.code, body.expiresAtMs))
+                } else {
+                    UiResult.Error(
+                        clientFactory.parseError(response.errorBody()?.string(), "Could not create unlock code."),
+                        response.code(),
+                    )
+                }
+            }.getOrElse { ex ->
+                UiResult.Error(friendlyNetworkError(ex))
+            }
+        }
+
+    suspend fun refreshLicenseStatus(): UiResult<LicenseInfo> = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+        runCatching {
+            val response = clientFactory.getService(url).getLicenseStatus()
+            if (response.isSuccessful && response.body() != null) {
+                val info = response.body()!!.toDomain()
+                prefs.saveLicense(info)
+                UiResult.Success(info)
+            } else {
+                UiResult.Error(
+                    clientFactory.parseError(response.errorBody()?.string(), "Unable to verify license."),
+                    response.code(),
+                )
+            }
+        }.getOrElse { ex ->
+            UiResult.Error(friendlyNetworkError(ex))
+        }
+    }
+
+    suspend fun activateLicense(licenseKey: String): UiResult<LicenseInfo> = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+        runCatching {
+            val response = clientFactory.getService(url).activateLicense(ActivateLicenseRequest(licenseKey.trim().uppercase()))
+            if (response.isSuccessful && response.body() != null) {
+                val info = response.body()!!.toDomain()
+                prefs.saveLicense(info)
+                UiResult.Success(info)
+            } else {
+                UiResult.Error(
+                    clientFactory.parseError(response.errorBody()?.string(), "Invalid or already redeemed license key."),
+                    response.code(),
+                )
+            }
+        }.getOrElse { ex ->
+            UiResult.Error(friendlyNetworkError(ex))
+        }
+    }
+
+    suspend fun fetchIceServers(): List<IceServerConfig> = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        if (url.isBlank()) return@withContext listOf(IceServerConfig(listOf("stun:stun.l.google.com:19302")))
+        runCatching {
+            val response = clientFactory.getService(url).getIceServers()
+            if (response.isSuccessful && response.body() != null) {
+                val list = response.body()!!.iceServers.map {
+                    IceServerConfig(it.urls, it.username, it.credential)
+                }
+                list.ifEmpty { listOf(IceServerConfig(listOf("stun:stun.l.google.com:19302"))) }
+            } else {
+                listOf(IceServerConfig(listOf("stun:stun.l.google.com:19302")))
+            }
+        }.getOrDefault(listOf(IceServerConfig(listOf("stun:stun.l.google.com:19302"))))
+    }
+
+    suspend fun fetchNotifications(deviceId: String): UiResult<List<ChildNotification>> =
+        withContext(Dispatchers.IO) {
+            val url = prefs.getVpsUrl()
+            if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+            runCatching {
+                val response = clientFactory.getService(url).getNotifications(deviceId)
+                if (response.isSuccessful && response.body() != null) {
+                    UiResult.Success(
+                        response.body()!!.map {
+                            ChildNotification(
+                                id = it.id,
+                                deviceId = it.deviceId,
+                                packageName = it.packageName,
+                                appLabel = it.appLabel,
+                                title = it.title,
+                                textPreview = it.textPreview,
+                                postedAtMs = it.postedAtMs,
+                            )
+                        },
+                    )
+                } else {
+                    UiResult.Error(
+                        clientFactory.parseError(response.errorBody()?.string(), "Could not load notifications."),
+                        response.code(),
+                    )
+                }
+            }.getOrElse { ex ->
+                UiResult.Error(friendlyNetworkError(ex))
+            }
+        }
+
+    suspend fun clearNotifications(deviceId: String): UiResult<Unit> =
+        withContext(Dispatchers.IO) {
+            val url = prefs.getVpsUrl()
+            if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+            runCatching {
+                val response = clientFactory.getService(url).clearNotifications(deviceId)
+                if (response.isSuccessful) UiResult.Success(Unit)
+                else UiResult.Error("Failed to clear notifications.", response.code())
+            }.getOrElse { ex ->
+                UiResult.Error(friendlyNetworkError(ex))
+            }
+        }
+
+    suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        prefs.updateSettings(transform)
+    }
+
+    private val refreshMutex = Mutex()
+
+    private suspend fun refreshAccessToken(baseUrl: String): String? = refreshMutex.withLock {
+        val currentRefresh = prefs.getRefreshToken()
+        if (currentRefresh.isBlank()) return@withLock null
+        runCatching {
+            val response = clientFactory.getUnauthenticatedService(baseUrl)
+                .refresh(RefreshRequest(currentRefresh))
+            if (response.isSuccessful && response.body() != null) {
+                val body = response.body()!!
+                prefs.saveTokens(body.accessToken, body.refreshToken)
+                body.license?.let { prefs.saveLicense(it.toDomain()) }
+                val cleanUrl = baseUrl.trimEnd('/')
+                signaling.connect(cleanUrl, body.accessToken)
+                body.accessToken
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+
+    suspend fun clearLocalCache() = withContext(Dispatchers.IO) {
+        db.deviceDao().clearAll()
+        db.locationDao().clearAll()
+        db.activityEventDao().clearAll()
+    }
+
+    suspend fun signOut(keepServerUrl: Boolean = true) = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        val refreshToken = prefs.getRefreshToken()
+        if (url.isNotBlank() && refreshToken.isNotBlank()) {
+            runCatching {
+                clientFactory.getUnauthenticatedService(url).logout(RefreshRequest(refreshToken))
+            }
+        }
+        webRtc.releaseSession()
+        signaling.disconnect()
+        clearLocalCache()
+        prefs.clearSession(keepServerUrl)
+    }
+
+    private fun friendlyNetworkError(ex: Throwable): String {
+        return when (ex) {
+            is IOException -> "Unable to reach the server. Please check your internet connection."
+            else -> ex.localizedMessage ?: "Unexpected connection error."
+        }
+    }
+
+    private fun ChildDeviceDto.toEntity() = DeviceEntity(
+        id = id,
+        name = name,
+        model = model,
+        androidVersion = androidVersion,
+        isOnline = isOnline,
+        batteryPercent = batteryPercent,
+        isCharging = isCharging,
+        signalQuality = signalQuality,
+        lastSeenAt = lastSeenAtMs,
+        antiUninstallEnabled = antiUninstallEnabled,
+        deviceAdminActive = deviceAdminActive,
+        pinConfigured = pinConfigured,
+        pinUpdatedAt = pinUpdatedAtMs,
+        latitude = latitude,
+        longitude = longitude,
+        accuracyMeters = accuracyMeters,
+        speedMps = speedMps,
+        addressLabel = addressLabel,
+        locationUpdatedAt = locationUpdatedAtMs,
+        locationIntervalSec = locationIntervalSec,
+    )
+
+    private fun LicenseDto.toDomain(): LicenseInfo {
+        val mapped = when (status.uppercase()) {
+            "TRIAL_ACTIVE", "TRIAL" -> LicenseStatus.TRIAL_ACTIVE
+            "LICENSE_ACTIVE", "ACTIVE" -> LicenseStatus.LICENSE_ACTIVE
+            "EXPIRED" -> LicenseStatus.EXPIRED
+            else -> LicenseStatus.UNKNOWN
+        }
+        return LicenseInfo(
+            status = mapped,
+            planName = planName,
+            trialStartedAtMs = trialStartedAtMs,
+            expiresAtMs = expiresAtMs,
+            maxDevices = maxDevices,
+            maskedKey = maskedKey,
+            serverTimeMs = serverTimeMs,
+        )
+    }
+}

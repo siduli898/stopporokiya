@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">Nirapod Child</string>
+    <string name="device_admin_label">Nirapod Anti-Uninstall Guard</string>
+    <string name="device_admin_desc">Helps prevent unauthorized removal of Nirapod Child without your parent PIN.</string>
+    <string name="notification_listener_label">Nirapod Notification Tracker</string>
+    <string name="notification_channel_name">Family Protection Status</string>
+    <string name="notification_active_title">Nirapod Child is active</string>
+    <string name="notification_active_body">Connected securely to your family account.</string>
+</resources>

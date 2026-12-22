@@ -1,0 +1,440 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.BatterySaver
+import androidx.compose.material.icons.outlined.CleaningServices
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.core.util.Formatters
+import com.example.data.model.AppSettings
+import com.example.data.model.AuthSession
+import com.example.data.model.ConnectionState
+import com.example.data.model.LicenseInfo
+import com.example.data.model.LicenseStatus
+import com.example.data.model.VideoQualityPreset
+import com.example.ui.components.ConnectionStatusPill
+import com.example.ui.components.SoftSurfaceCard
+import com.example.ui.components.rememberNirapodHaptics
+import com.example.ui.theme.TabularNumericStyle
+import com.example.ui.theme.ambientSageBackdrop
+import com.example.ui.viewmodel.LicenseUiState
+
+@Composable
+fun AccountLicenseScreen(
+    authSession: AuthSession,
+    connectionState: ConnectionState,
+    licenseInfo: LicenseInfo,
+    licenseUiState: LicenseUiState,
+    settings: AppSettings,
+    onRefreshLicense: () -> Unit,
+    onActivateLicense: (String) -> Unit,
+    onUpdateQuality: (VideoQualityPreset) -> Unit,
+    onUpdateAutoStop: (Int) -> Unit,
+    onToggleNotifyBattery: (Boolean) -> Unit,
+    onToggleNotifyGuard: (Boolean) -> Unit,
+    onClearCache: () -> Unit,
+    onSignOut: () -> Unit,
+) {
+    val haptics = rememberNirapodHaptics()
+    var keyInput by remember { mutableStateOf("") }
+
+    LaunchedEffect(licenseUiState.feedbackMessage, licenseUiState.isError, licenseUiState.isActivating) {
+        if (!licenseUiState.isActivating &&
+            !licenseUiState.isError &&
+            licenseUiState.feedbackMessage?.startsWith("License activated") == true
+        ) {
+            keyInput = ""
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .ambientSageBackdrop(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 620.dp)
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.nav_account),
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+
+            // Parent profile summary
+            SoftSurfaceCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = authSession.parentName.ifBlank { "Parent Account" },
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = authSession.parentEmail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    ConnectionStatusPill(state = connectionState)
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Dns,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = if (authSession.vpsBaseUrl.isNotBlank()) "Private family server" else "Server unavailable",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (authSession.lastPingMs != null) {
+                        Text(
+                            text = "• ${authSession.lastPingMs} ms",
+                            style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
+
+            // 3-Day Trial & License Card
+            SoftSurfaceCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = if (licenseInfo.isEntitled) Icons.Rounded.VerifiedUser else Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = when (licenseInfo.status) {
+                            LicenseStatus.LICENSE_ACTIVE -> MaterialTheme.colorScheme.primary
+                            LicenseStatus.TRIAL_ACTIVE -> MaterialTheme.colorScheme.tertiary
+                            else -> MaterialTheme.colorScheme.error
+                        },
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.license_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = licenseInfo.status.label,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            haptics.tap()
+                            onRefreshLicense()
+                        },
+                        enabled = !licenseUiState.isRefreshing,
+                        modifier = Modifier.testTag("refresh_license_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = "Refresh license",
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = when (licenseInfo.status) {
+                        LicenseStatus.LICENSE_ACTIVE -> MaterialTheme.colorScheme.primaryContainer
+                        LicenseStatus.TRIAL_ACTIVE -> MaterialTheme.colorScheme.tertiaryContainer
+                        LicenseStatus.EXPIRED -> MaterialTheme.colorScheme.errorContainer
+                        LicenseStatus.UNKNOWN -> MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = licenseInfo.planName,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        if (licenseInfo.expiresAtMs > 0L) {
+                            Text(
+                                text = "${Formatters.formatCountdownDaysHours(licenseInfo.expiresAtMs)} • Ends ${Formatters.formatShortDate(licenseInfo.expiresAtMs)}",
+                                style = MaterialTheme.typography.bodySmall.merge(TabularNumericStyle),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (licenseInfo.maskedKey != null) {
+                            Text(
+                                text = "Key: ${licenseInfo.maskedKey} • Up to ${licenseInfo.maxDevices} devices",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = keyInput,
+                    onValueChange = { keyInput = it.uppercase() },
+                    label = { Text(stringResource(R.string.label_license_key)) },
+                    placeholder = { Text(stringResource(R.string.hint_license_key)) },
+                    leadingIcon = { Icon(Icons.Outlined.Key, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("license_key_input"),
+                    shape = MaterialTheme.shapes.medium,
+                )
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = {
+                        haptics.confirm()
+                        onActivateLicense(keyInput)
+                    },
+                    enabled = !licenseUiState.isActivating && keyInput.isNotBlank(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("activate_license_button"),
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    if (licenseUiState.isActivating) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(stringResource(R.string.action_activate_license))
+                }
+                if (licenseUiState.feedbackMessage != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = licenseUiState.feedbackMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (licenseUiState.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+
+            // Battery & Data Saver Card
+            SoftSurfaceCard {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.BatterySaver,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = "Battery & Data Saver",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "Default Live Video Quality",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    VideoQualityPreset.entries.forEachIndexed { idx, preset ->
+                        SegmentedButton(
+                            selected = settings.preferredQuality == preset,
+                            onClick = {
+                                haptics.tick()
+                                onUpdateQuality(preset)
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(idx, VideoQualityPreset.entries.size),
+                        ) {
+                            Text(
+                                text = "${preset.label} ${preset.detail.substringBefore(" •")}",
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "Auto-Stop Live Session Timer",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                val timers = listOf(2, 5, 10)
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    timers.forEachIndexed { idx, min ->
+                        SegmentedButton(
+                            selected = settings.autoStopMinutes == min,
+                            onClick = {
+                                haptics.tick()
+                                onUpdateAutoStop(min)
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(idx, timers.size),
+                        ) {
+                            Text("$min min")
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Low battery alert (<20%)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = settings.notifyBatteryLow,
+                        onCheckedChange = {
+                            haptics.tick()
+                            onToggleNotifyBattery(it)
+                        },
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Anti-uninstall status alerts",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = settings.notifyGuardChange,
+                        onCheckedChange = {
+                            haptics.tick()
+                            onToggleNotifyGuard(it)
+                        },
+                    )
+                }
+            }
+
+            // Actions
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        haptics.tap()
+                        onClearCache()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("clear_cache_button"),
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    Icon(Icons.Outlined.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Clear Cache")
+                }
+                TextButton(
+                    onClick = {
+                        haptics.reject()
+                        onSignOut()
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("sign_out_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.Logout,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.action_sign_out),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(72.dp))
+        }
+    }
+}

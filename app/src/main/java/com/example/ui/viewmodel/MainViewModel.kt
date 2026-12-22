@@ -1,0 +1,853 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import android.content.Context
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.NirapodApplication
+import com.example.data.model.ActivityEvent
+import com.example.data.model.AppSettings
+import com.example.data.model.AuthSession
+import com.example.data.model.ChildDevice
+import com.example.data.model.ChildNotification
+import com.example.data.model.ConnectionState
+import com.example.data.model.EmergencyUnlockCode
+import com.example.data.model.LicenseInfo
+import com.example.data.model.LicenseStatus
+import com.example.data.model.LocationIntervalPreset
+import com.example.data.model.LocationPoint
+import com.example.data.model.PairingCode
+import com.example.data.model.StreamMode
+import com.example.data.model.UiResult
+import com.example.data.model.VideoQualityPreset
+import com.example.data.remote.SignalEvent
+import com.example.data.webrtc.RtcPeerState
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import org.webrtc.SurfaceViewRenderer
+import java.util.UUID
+
+const val DEFAULT_VPS_URL = "https://ivps72.allserverdns.com"
+
+data class AuthFormState(
+    val vpsUrl: String = DEFAULT_VPS_URL,
+    val isTestingConnection: Boolean = false,
+    val connectionTestMessage: String? = null,
+    val connectionTestOk: Boolean? = null,
+    val lastLatencyMs: Long? = null,
+    val isSubmitting: Boolean = false,
+    val errorMessage: String? = null,
+)
+
+data class PairingUiState(
+    val isOpen: Boolean = false,
+    val isLoading: Boolean = false,
+    val pairingCode: PairingCode? = null,
+    val remainingSeconds: Int = 0,
+    val errorMessage: String? = null,
+)
+
+data class LiveSessionUiState(
+    val isActive: Boolean = false,
+    val sessionId: String = "",
+    val deviceId: String = "",
+    val deviceName: String = "",
+    val mode: StreamMode = StreamMode.SCREEN,
+    val quality: VideoQualityPreset = VideoQualityPreset.ECO,
+    val elapsedSeconds: Int = 0,
+    val maxSeconds: Int = 300,
+    val isMuted: Boolean = false,
+    val isSpeakerOn: Boolean = true,
+    val audioLevels: List<Float> = List(28) { 0.08f },
+    val statusNote: String? = null,
+)
+
+data class GuardUiState(
+    val isUpdating: Boolean = false,
+    val unlockCode: EmergencyUnlockCode? = null,
+    val unlockRemainingSec: Int = 0,
+    val feedbackMessage: String? = null,
+    val isError: Boolean = false,
+)
+
+data class LicenseUiState(
+    val isRefreshing: Boolean = false,
+    val isActivating: Boolean = false,
+    val feedbackMessage: String? = null,
+    val isError: Boolean = false,
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val repository = (application as NirapodApplication).repository
+    private val audioManager = application.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    val webRtc = repository.webRtc
+
+    val authSession: StateFlow<AuthSession> = repository.authSession
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = AuthSession(
+                vpsBaseUrl = "",
+                parentEmail = "",
+                parentName = "",
+                isAuthenticated = false,
+                lastPingMs = null,
+                lastSyncAtMs = 0L,
+            ),
+        )
+
+    val licenseInfo: StateFlow<LicenseInfo> = repository.licenseInfo
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = LicenseInfo(
+                status = LicenseStatus.UNKNOWN,
+                planName = "No active plan",
+                trialStartedAtMs = 0L,
+                expiresAtMs = 0L,
+                maxDevices = 2,
+                maskedKey = null,
+                serverTimeMs = 0L,
+            ),
+        )
+
+    val appSettings: StateFlow<AppSettings> = repository.appSettings
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = AppSettings(),
+        )
+
+    val connectionState: StateFlow<ConnectionState> = repository.connectionState
+
+    val devices: StateFlow<List<ChildDevice>> = repository.devices
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList(),
+        )
+
+    val recentEvents: StateFlow<List<ActivityEvent>> = repository.recentEvents
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList(),
+        )
+
+    val rtcPeerState: StateFlow<RtcPeerState> = webRtc.peerState
+    val hasVideoFrame: StateFlow<Boolean> = webRtc.hasVideoFrame
+
+    private val _selectedDeviceId = MutableStateFlow<String?>(null)
+    val selectedDeviceId: StateFlow<String?> = _selectedDeviceId.asStateFlow()
+
+    private val _historyRange = MutableStateFlow("24h")
+    val historyRange: StateFlow<String> = _historyRange.asStateFlow()
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val locationHistory: StateFlow<List<LocationPoint>> = combine(
+        _selectedDeviceId,
+        _historyRange,
+    ) { id, range -> id to range }
+        .flatMapLatest { (id, range) ->
+            val targetId = id ?: return@flatMapLatest flowOf(emptyList())
+            val sinceMs = if (range == "today") {
+                System.currentTimeMillis() - 12L * 3_600_000L
+            } else {
+                System.currentTimeMillis() - 24L * 3_600_000L
+            }
+            repository.observeLocationHistory(targetId, sinceMs)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList(),
+        )
+
+    private val _authForm = MutableStateFlow(AuthFormState())
+    val authForm: StateFlow<AuthFormState> = _authForm.asStateFlow()
+
+    private val _pairingState = MutableStateFlow(PairingUiState())
+    val pairingState: StateFlow<PairingUiState> = _pairingState.asStateFlow()
+
+    private val _liveSession = MutableStateFlow(LiveSessionUiState())
+    val liveSession: StateFlow<LiveSessionUiState> = _liveSession.asStateFlow()
+
+    private val _guardState = MutableStateFlow(GuardUiState())
+    val guardState: StateFlow<GuardUiState> = _guardState.asStateFlow()
+
+    private val _licenseUiState = MutableStateFlow(LicenseUiState())
+    val licenseUiState: StateFlow<LicenseUiState> = _licenseUiState.asStateFlow()
+
+    private val _isRefreshingDevices = MutableStateFlow(false)
+    val isRefreshingDevices: StateFlow<Boolean> = _isRefreshingDevices.asStateFlow()
+
+    private val _childNotifications = MutableStateFlow<List<ChildNotification>>(emptyList())
+    val childNotifications: StateFlow<List<ChildNotification>> = _childNotifications.asStateFlow()
+
+    private val _snackbar = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val snackbar: SharedFlow<String> = _snackbar.asSharedFlow()
+
+    private var pairingTimerJob: Job? = null
+    private var sessionTimerJob: Job? = null
+    private var unlockTimerJob: Job? = null
+
+    init {
+        var restoredSavedUrl = false
+        viewModelScope.launch {
+            repository.authSession.collect { session ->
+                if (!restoredSavedUrl && session.vpsBaseUrl.isNotEmpty()) {
+                    restoredSavedUrl = true
+                    _authForm.value = _authForm.value.copy(
+                        vpsUrl = session.vpsBaseUrl,
+                        lastLatencyMs = session.lastPingMs,
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            devices.collect { list ->
+                if (list.isNotEmpty() && (_selectedDeviceId.value == null || list.none { it.id == _selectedDeviceId.value })) {
+                    _selectedDeviceId.value = list.first().id
+                } else if (list.isEmpty()) {
+                    _selectedDeviceId.value = null
+                    _childNotifications.value = emptyList()
+                }
+            }
+        }
+        viewModelScope.launch {
+            _selectedDeviceId.collect { id ->
+                if (id != null) {
+                    repository.refreshLocationHistory(id, _historyRange.value)
+                    refreshNotifications(id)
+                }
+            }
+        }
+        viewModelScope.launch {
+            webRtc.remoteAudioLevel.collect { level ->
+                if (_liveSession.value.isActive && _liveSession.value.mode == StreamMode.AUDIO) {
+                    val updated = _liveSession.value.audioLevels.drop(1) + level.coerceIn(0.08f, 1f)
+                    _liveSession.value = _liveSession.value.copy(audioLevels = updated)
+                }
+            }
+        }
+        viewModelScope.launch {
+            repository.signalEvents.collect { event ->
+                when (event) {
+                    is SignalEvent.DeviceStatus -> {
+                        val previous = devices.value.firstOrNull { it.id == event.deviceId }
+                        val settings = appSettings.value
+                        if (previous != null) {
+                            if (settings.notifyBatteryLow &&
+                                !event.isCharging &&
+                                previous.batteryPercent > 20 &&
+                                event.batteryPercent in 1..20
+                            ) {
+                                _snackbar.tryEmit("Low battery alert: ${previous.name} is at ${event.batteryPercent}%.")
+                            }
+                            if (settings.notifyGuardChange &&
+                                previous.deviceAdminActive &&
+                                !event.deviceAdminActive
+                            ) {
+                                _snackbar.tryEmit("Guard alert: Device Admin was turned off on ${previous.name}.")
+                            }
+                        }
+                    }
+                    is SignalEvent.DevicePaired -> {
+                        if (_pairingState.value.isOpen) {
+                            closePairingSheet()
+                        }
+                        _selectedDeviceId.value = event.deviceId
+                        _snackbar.tryEmit("${event.name} paired successfully.")
+                    }
+                    is SignalEvent.WebRtcAnswer -> {
+                        if (_liveSession.value.isActive && event.sessionId == _liveSession.value.sessionId) {
+                            webRtc.applyRemoteAnswer(event.sdp)
+                        }
+                    }
+                    is SignalEvent.WebRtcIce -> {
+                        if (_liveSession.value.isActive && event.sessionId == _liveSession.value.sessionId) {
+                            webRtc.addRemoteIceCandidate(event.sdpMid, event.sdpMLineIndex, event.candidate)
+                        }
+                    }
+                    is SignalEvent.AudioLevel -> {
+                        if (_liveSession.value.isActive && event.sessionId == _liveSession.value.sessionId) {
+                            val updated = _liveSession.value.audioLevels.drop(1) + event.level.coerceIn(0.06f, 1f)
+                            _liveSession.value = _liveSession.value.copy(audioLevels = updated)
+                        }
+                    }
+                    is SignalEvent.NotificationReceived -> {
+                        if (event.deviceId == _selectedDeviceId.value) {
+                            val item = ChildNotification(
+                                id = event.id,
+                                deviceId = event.deviceId,
+                                packageName = event.packageName,
+                                appLabel = event.appLabel,
+                                title = event.title,
+                                textPreview = event.textPreview,
+                                postedAtMs = event.postedAtMs,
+                            )
+                            _childNotifications.value = (listOf(item) + _childNotifications.value).take(50)
+                        }
+                    }
+                    is SignalEvent.StreamEnded -> {
+                        if (_liveSession.value.isActive && event.sessionId == _liveSession.value.sessionId) {
+                            _liveSession.value = _liveSession.value.copy(statusNote = event.reason)
+                            stopLiveSession(sendStopCommand = false)
+                            _snackbar.tryEmit(event.reason)
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    fun selectDevice(deviceId: String) {
+        if (_selectedDeviceId.value == deviceId) {
+            viewModelScope.launch {
+                repository.refreshLocationHistory(deviceId, _historyRange.value)
+                refreshNotifications(deviceId)
+            }
+        } else {
+            _selectedDeviceId.value = deviceId
+        }
+    }
+
+    fun refreshNotifications(deviceId: String) {
+        viewModelScope.launch {
+            when (val res = repository.fetchNotifications(deviceId)) {
+                is UiResult.Success -> _childNotifications.value = res.data
+                is UiResult.Error -> _snackbar.tryEmit(res.message)
+            }
+        }
+    }
+
+    fun clearNotifications(deviceId: String) {
+        viewModelScope.launch {
+            when (val res = repository.clearNotifications(deviceId)) {
+                is UiResult.Success -> {
+                    _childNotifications.value = emptyList()
+                    _snackbar.tryEmit("Notification log cleared.")
+                }
+                is UiResult.Error -> _snackbar.tryEmit(res.message)
+            }
+        }
+    }
+
+    fun updateVpsUrlInput(url: String) {
+        _authForm.value = _authForm.value.copy(
+            vpsUrl = url,
+            connectionTestMessage = null,
+            connectionTestOk = null,
+            errorMessage = null,
+        )
+    }
+
+    fun testVpsConnection() {
+        val url = _authForm.value.vpsUrl
+        viewModelScope.launch {
+            _authForm.value = _authForm.value.copy(
+                isTestingConnection = true,
+                connectionTestMessage = null,
+                connectionTestOk = null,
+                errorMessage = null,
+            )
+            when (val result = repository.testVpsConnection(url)) {
+                is UiResult.Success -> {
+                    _authForm.value = _authForm.value.copy(
+                        isTestingConnection = false,
+                        connectionTestOk = true,
+                        lastLatencyMs = result.data,
+                        connectionTestMessage = "Connected (${result.data} ms)",
+                    )
+                }
+                is UiResult.Error -> {
+                    _authForm.value = _authForm.value.copy(
+                        isTestingConnection = false,
+                        connectionTestOk = false,
+                        connectionTestMessage = result.message,
+                    )
+                }
+            }
+        }
+    }
+
+    fun signIn(email: String, password: String) {
+        if (email.isBlank() || password.length < 6) {
+            _authForm.value = _authForm.value.copy(errorMessage = "Enter your email and a 6+ character password.")
+            return
+        }
+        viewModelScope.launch {
+            _authForm.value = _authForm.value.copy(isSubmitting = true, errorMessage = null)
+            when (val result = repository.login(_authForm.value.vpsUrl, email, password)) {
+                is UiResult.Success -> {
+                    _authForm.value = _authForm.value.copy(isSubmitting = false, errorMessage = null)
+                    _snackbar.tryEmit("Signed in successfully.")
+                }
+                is UiResult.Error -> {
+                    _authForm.value = _authForm.value.copy(isSubmitting = false, errorMessage = result.message)
+                }
+            }
+        }
+    }
+
+    fun register(name: String, email: String, password: String) {
+        if (name.isBlank() || email.isBlank() || password.length < 6) {
+            _authForm.value = _authForm.value.copy(errorMessage = "Complete name, email, and a 6+ character password.")
+            return
+        }
+        viewModelScope.launch {
+            _authForm.value = _authForm.value.copy(isSubmitting = true, errorMessage = null)
+            when (val result = repository.register(_authForm.value.vpsUrl, name, email, password)) {
+                is UiResult.Success -> {
+                    _authForm.value = _authForm.value.copy(isSubmitting = false, errorMessage = null)
+                    _snackbar.tryEmit("Account created with 3-day trial.")
+                }
+                is UiResult.Error -> {
+                    _authForm.value = _authForm.value.copy(isSubmitting = false, errorMessage = result.message)
+                }
+            }
+        }
+    }
+
+    fun refreshDevices() {
+        viewModelScope.launch {
+            _isRefreshingDevices.value = true
+            when (val result = repository.refreshDevices()) {
+                is UiResult.Success -> _snackbar.tryEmit("Synced ${result.data.size} device(s).")
+                is UiResult.Error -> _snackbar.tryEmit(result.message)
+            }
+            _isRefreshingDevices.value = false
+        }
+    }
+
+    fun unpairDevice(deviceId: String) {
+        viewModelScope.launch {
+            when (val result = repository.unpairDevice(deviceId)) {
+                is UiResult.Success -> _snackbar.tryEmit("Device unpaired.")
+                is UiResult.Error -> _snackbar.tryEmit(result.message)
+            }
+        }
+    }
+
+    fun openPairingSheet() {
+        _pairingState.value = PairingUiState(isOpen = true, isLoading = false)
+        generatePairingCode()
+    }
+
+    fun closePairingSheet() {
+        pairingTimerJob?.cancel()
+        _pairingState.value = PairingUiState(isOpen = false)
+    }
+
+    fun generatePairingCode() {
+        viewModelScope.launch {
+            pairingTimerJob?.cancel()
+            _pairingState.value = _pairingState.value.copy(
+                isOpen = true,
+                isLoading = true,
+                errorMessage = null,
+                pairingCode = null,
+                remainingSeconds = 0,
+            )
+            when (val result = repository.createPairingCode()) {
+                is UiResult.Success -> {
+                    val code = result.data
+                    _pairingState.value = _pairingState.value.copy(
+                        isLoading = false,
+                        pairingCode = code,
+                        errorMessage = null,
+                    )
+                    pairingTimerJob = launch {
+                        while (true) {
+                            val remain = ((code.expiresAtMs - System.currentTimeMillis()) / 1000L).toInt().coerceAtLeast(0)
+                            _pairingState.value = _pairingState.value.copy(remainingSeconds = remain)
+                            if (remain == 0) break
+                            delay(1_000L)
+                        }
+                    }
+                }
+                is UiResult.Error -> {
+                    _pairingState.value = _pairingState.value.copy(
+                        isLoading = false,
+                        errorMessage = result.message,
+                    )
+                }
+            }
+        }
+    }
+
+    fun startLiveSession(device: ChildDevice, mode: StreamMode): Boolean {
+        val currentLicense = licenseInfo.value
+        if (currentLicense.status == LicenseStatus.EXPIRED) {
+            _snackbar.tryEmit("Your 3-day trial has expired. Activate a license key to start live sessions.")
+            return false
+        }
+        val settings = appSettings.value
+        val sessionId = UUID.randomUUID().toString()
+        val quality = settings.preferredQuality
+        val maxSec = settings.autoStopMinutes * 60
+
+        _liveSession.value = LiveSessionUiState(
+            isActive = true,
+            sessionId = sessionId,
+            deviceId = device.id,
+            deviceName = device.name,
+            mode = mode,
+            quality = quality,
+            elapsedSeconds = 0,
+            maxSeconds = maxSec,
+            isMuted = false,
+            isSpeakerOn = true,
+            statusNote = "Connecting to device…",
+        )
+        applyAudioRoute(useSpeaker = true)
+
+        val receiveVideo = mode != StreamMode.AUDIO
+        viewModelScope.launch {
+            val iceServers = repository.fetchIceServers()
+            val requested = repository.signaling.requestStream(device.id, sessionId, mode, quality)
+            if (!requested) {
+                _liveSession.value = _liveSession.value.copy(
+                    statusNote = "Connection lost. Waiting to reconnect…",
+                )
+            }
+            webRtc.startReceiveSession(
+                iceServerConfigs = iceServers,
+                receiveVideo = receiveVideo,
+                onLocalOfferCreated = { sdp ->
+                    repository.signaling.sendWebRtcOffer(device.id, sessionId, sdp)
+                    _liveSession.value = _liveSession.value.copy(statusNote = "Waiting for ${device.name} to accept…")
+                },
+                onLocalIceCandidate = { sdpMid, sdpMLineIndex, candidate ->
+                    repository.signaling.sendIceCandidate(device.id, sessionId, sdpMid, sdpMLineIndex, candidate)
+                },
+                onFailure = { error ->
+                    _liveSession.value = _liveSession.value.copy(statusNote = error)
+                },
+            )
+        }
+
+        sessionTimerJob?.cancel()
+        sessionTimerJob = viewModelScope.launch {
+            while (_liveSession.value.isActive) {
+                delay(1_000L)
+                val current = _liveSession.value
+                val nextElapsed = current.elapsedSeconds + 1
+                if (nextElapsed >= current.maxSeconds) {
+                    _snackbar.tryEmit("Session ended automatically to save battery and data.")
+                    stopLiveSession(sendStopCommand = true)
+                    break
+                } else {
+                    _liveSession.value = current.copy(elapsedSeconds = nextElapsed)
+                }
+            }
+        }
+        return true
+    }
+
+    fun attachVideoRenderer(renderer: SurfaceViewRenderer) {
+        webRtc.attachVideoRenderer(renderer)
+    }
+
+    fun detachVideoRenderer(renderer: SurfaceViewRenderer) {
+        webRtc.detachVideoRenderer(renderer)
+    }
+
+    fun toggleSessionQuality() {
+        val current = _liveSession.value
+        val next = if (current.quality == VideoQualityPreset.ECO) {
+            VideoQualityPreset.BALANCED
+        } else {
+            VideoQualityPreset.ECO
+        }
+        _liveSession.value = current.copy(quality = next)
+        repository.signaling.sendStreamCommand(current.deviceId, current.sessionId, "quality", next.wireValue)
+    }
+
+    fun switchCameraLens() {
+        val current = _liveSession.value
+        val nextMode = if (current.mode == StreamMode.CAMERA_BACK) {
+            StreamMode.CAMERA_FRONT
+        } else {
+            StreamMode.CAMERA_BACK
+        }
+        _liveSession.value = current.copy(mode = nextMode)
+        repository.signaling.sendStreamCommand(current.deviceId, current.sessionId, "switch_camera", nextMode.wireValue)
+    }
+
+    fun toggleMute() {
+        val current = _liveSession.value
+        val next = !current.isMuted
+        _liveSession.value = current.copy(isMuted = next)
+        webRtc.setAudioMuted(next)
+    }
+
+    fun toggleSpeakerRoute() {
+        val current = _liveSession.value
+        val nextSpeaker = !current.isSpeakerOn
+        _liveSession.value = current.copy(isSpeakerOn = nextSpeaker)
+        applyAudioRoute(useSpeaker = nextSpeaker)
+    }
+
+    private fun applyAudioRoute(useSpeaker: Boolean) {
+        runCatching {
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val targetType = if (useSpeaker) {
+                    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                } else {
+                    AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                }
+                val device = audioManager.availableCommunicationDevices.firstOrNull { it.type == targetType }
+                if (device != null) {
+                    audioManager.setCommunicationDevice(device)
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = useSpeaker
+            }
+        }
+    }
+
+    private fun resetAudioRoute() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager.clearCommunicationDevice()
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.isSpeakerphoneOn = false
+            }
+            audioManager.mode = AudioManager.MODE_NORMAL
+        }
+    }
+
+    fun stopLiveSession(sendStopCommand: Boolean = true) {
+        val current = _liveSession.value
+        sessionTimerJob?.cancel()
+        if (sendStopCommand && current.isActive) {
+            repository.signaling.sendStreamCommand(current.deviceId, current.sessionId, "stop")
+        }
+        webRtc.releaseSession()
+        resetAudioRoute()
+        _liveSession.value = LiveSessionUiState(isActive = false)
+    }
+
+    fun setHistoryRange(range: String) {
+        _historyRange.value = range
+        val deviceId = _selectedDeviceId.value ?: return
+        viewModelScope.launch {
+            repository.refreshLocationHistory(deviceId, range)
+        }
+    }
+
+    fun pingLocation(deviceId: String) {
+        val sent = repository.signaling.pingLocation(deviceId)
+        _snackbar.tryEmit(
+            if (sent) "Live location requested." else "You're offline. Reconnect to request live location.",
+        )
+    }
+
+    fun setLocationInterval(deviceId: String, preset: LocationIntervalPreset) {
+        viewModelScope.launch {
+            repository.updateSettings { it.copy(locationInterval = preset) }
+            val sent = repository.signaling.setLocationInterval(deviceId, preset.seconds)
+            _snackbar.tryEmit(
+                if (sent) "Updated GPS interval to ${preset.detail}." else "Saved locally. Will sync when online.",
+            )
+        }
+    }
+
+    fun toggleAntiUninstall(deviceId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            _guardState.value = _guardState.value.copy(isUpdating = true, feedbackMessage = null)
+            when (val result = repository.toggleAntiUninstall(deviceId, enabled)) {
+                is UiResult.Success -> {
+                    _guardState.value = _guardState.value.copy(
+                        isUpdating = false,
+                        isError = false,
+                        feedbackMessage = if (enabled) "Anti-uninstall lock enabled." else "Anti-uninstall lock paused.",
+                    )
+                }
+                is UiResult.Error -> {
+                    _guardState.value = _guardState.value.copy(
+                        isUpdating = false,
+                        isError = true,
+                        feedbackMessage = result.message,
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateGuardPin(deviceId: String, pin: String) {
+        if (!pin.matches(Regex("^\\d{4,6}$"))) {
+            _guardState.value = _guardState.value.copy(
+                isError = true,
+                feedbackMessage = "PIN must be 4 to 6 numeric digits.",
+            )
+            return
+        }
+        viewModelScope.launch {
+            _guardState.value = _guardState.value.copy(isUpdating = true, feedbackMessage = null)
+            when (val result = repository.updateGuardPin(deviceId, pin)) {
+                is UiResult.Success -> {
+                    _guardState.value = _guardState.value.copy(
+                        isUpdating = false,
+                        isError = false,
+                        feedbackMessage = "Protection PIN updated.",
+                    )
+                }
+                is UiResult.Error -> {
+                    _guardState.value = _guardState.value.copy(
+                        isUpdating = false,
+                        isError = true,
+                        feedbackMessage = result.message,
+                    )
+                }
+            }
+        }
+    }
+
+    fun generateEmergencyUnlock(deviceId: String) {
+        viewModelScope.launch {
+            unlockTimerJob?.cancel()
+            _guardState.value = _guardState.value.copy(isUpdating = true, feedbackMessage = null)
+            when (val result = repository.generateEmergencyUnlockCode(deviceId)) {
+                is UiResult.Success -> {
+                    val unlock = result.data
+                    _guardState.value = _guardState.value.copy(
+                        isUpdating = false,
+                        isError = false,
+                        unlockCode = unlock,
+                        feedbackMessage = "One-time unlock code ready.",
+                    )
+                    unlockTimerJob = launch {
+                        while (true) {
+                            val remain = ((unlock.expiresAtMs - System.currentTimeMillis()) / 1000L).toInt().coerceAtLeast(0)
+                            _guardState.value = _guardState.value.copy(unlockRemainingSec = remain)
+                            if (remain == 0) break
+                            delay(1_000L)
+                        }
+                    }
+                }
+                is UiResult.Error -> {
+                    _guardState.value = _guardState.value.copy(
+                        isUpdating = false,
+                        isError = true,
+                        feedbackMessage = result.message,
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshLicense() {
+        viewModelScope.launch {
+            _licenseUiState.value = _licenseUiState.value.copy(isRefreshing = true, feedbackMessage = null)
+            when (val result = repository.refreshLicenseStatus()) {
+                is UiResult.Success -> {
+                    _licenseUiState.value = _licenseUiState.value.copy(
+                        isRefreshing = false,
+                        isError = false,
+                        feedbackMessage = "License status updated.",
+                    )
+                }
+                is UiResult.Error -> {
+                    _licenseUiState.value = _licenseUiState.value.copy(
+                        isRefreshing = false,
+                        isError = true,
+                        feedbackMessage = result.message,
+                    )
+                }
+            }
+        }
+    }
+
+    fun activateLicense(key: String) {
+        if (key.trim().length < 8) {
+            _licenseUiState.value = _licenseUiState.value.copy(
+                isError = true,
+                feedbackMessage = "Enter a valid license key (e.g., NRPD-XXXX-XXXX-XXXX).",
+            )
+            return
+        }
+        viewModelScope.launch {
+            _licenseUiState.value = _licenseUiState.value.copy(isActivating = true, feedbackMessage = null)
+            when (val result = repository.activateLicense(key)) {
+                is UiResult.Success -> {
+                    _licenseUiState.value = _licenseUiState.value.copy(
+                        isActivating = false,
+                        isError = false,
+                        feedbackMessage = "License activated: ${result.data.planName}",
+                    )
+                }
+                is UiResult.Error -> {
+                    _licenseUiState.value = _licenseUiState.value.copy(
+                        isActivating = false,
+                        isError = true,
+                        feedbackMessage = result.message,
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateQualityDefault(preset: VideoQualityPreset) {
+        viewModelScope.launch { repository.updateSettings { it.copy(preferredQuality = preset) } }
+    }
+
+    fun updateAutoStopMinutes(minutes: Int) {
+        viewModelScope.launch { repository.updateSettings { it.copy(autoStopMinutes = minutes) } }
+    }
+
+    fun toggleNotifyBatteryLow(enabled: Boolean) {
+        viewModelScope.launch { repository.updateSettings { it.copy(notifyBatteryLow = enabled) } }
+    }
+
+    fun toggleNotifyGuardChange(enabled: Boolean) {
+        viewModelScope.launch { repository.updateSettings { it.copy(notifyGuardChange = enabled) } }
+    }
+
+    fun clearLocalCache() {
+        viewModelScope.launch {
+            repository.clearLocalCache()
+            _snackbar.tryEmit("Offline cache cleared.")
+        }
+    }
+
+    fun signOut() {
+        viewModelScope.launch {
+            stopLiveSession(sendStopCommand = true)
+            repository.signOut(keepServerUrl = true)
+        }
+    }
+
+    fun emitMessage(message: String) {
+        _snackbar.tryEmit(message)
+    }
+
+    override fun onCleared() {
+        pairingTimerJob?.cancel()
+        sessionTimerJob?.cancel()
+        unlockTimerJob?.cancel()
+        webRtc.releaseSession()
+        resetAudioRoute()
+        super.onCleared()
+    }
+}

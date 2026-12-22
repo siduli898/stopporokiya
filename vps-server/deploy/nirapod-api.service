@@ -1,0 +1,19 @@
+[Unit]
+Description=Nirapod Family Lite Fastify API & WebSocket Signaling
+After=network.target
+
+[Service]
+Type=simple
+User=nirapod
+Group=nirapod
+WorkingDirectory=/opt/nirapod/vps-server
+EnvironmentFile=/opt/nirapod/vps-server/.env
+ExecStart=/usr/bin/node src/server.js
+Restart=always
+RestartSec=3
+MemoryMax=512M
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

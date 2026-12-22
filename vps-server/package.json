@@ -1,0 +1,26 @@
+{
+  "name": "nirapod-family-lite-vps",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Lightweight Node.js Fastify + SQLite + WebRTC signaling backend for Nirapod Family Lite (Parent & Child APKs).",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "check": "node --check src/config.js && node --check src/security.js && node --check src/db.js && node --check src/server.js && node --check src/cli/license-cli.js",
+    "license:generate": "node src/cli/license-cli.js generate",
+    "license:list": "node src/cli/license-cli.js list",
+    "license:revoke": "node src/cli/license-cli.js revoke"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@fastify/cors": "^10.0.2",
+    "@fastify/rate-limit": "^10.2.2",
+    "@fastify/websocket": "^11.0.2",
+    "better-sqlite3": "^11.8.1",
+    "dotenv": "^16.4.7",
+    "fastify": "^5.2.1"
+  }
+}

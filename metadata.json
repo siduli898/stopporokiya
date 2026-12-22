@@ -1,0 +1,6 @@
+{
+  "name": "Nirapod Family Lite",
+  "description": "Minimalist parent companion app for live location, peer-to-peer WebRTC screen, camera, and audio monitoring, child anti-uninstall PIN lock, and 3-day trial licensing via your custom Ubuntu VPS.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,976 @@
+package com.example.child.ui
+
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ScreenShare
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.outlined.BatterySaver
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.child.data.ChildPairingState
+import com.example.child.ui.theme.OnlineGreen
+import com.example.child.ui.theme.TabularStyle
+import com.example.child.ui.theme.ambientChildBackdrop
+import kotlin.math.roundToInt
+
+data class PermissionChecklistState(
+    val locationGranted: Boolean = false,
+    val backgroundLocationGranted: Boolean = false,
+    val cameraGranted: Boolean = false,
+    val micGranted: Boolean = false,
+    val notificationListenerEnabled: Boolean = false,
+    val deviceAdminActive: Boolean = false,
+    val batteryExempt: Boolean = false,
+    val screenShareAuthorized: Boolean = false,
+)
+
+@Composable
+private fun ChildCard(
+    content: @Composable () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)),
+        shadowElevation = 2.dp,
+        tonalElevation = 1.dp,
+    ) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            content()
+        }
+    }
+}
+
+@Composable
+fun PairingScreen(
+    defaultVpsUrl: String,
+    feedback: ChildUiFeedback,
+    onSubmitCode: (vpsUrl: String, code: String, deviceName: String) -> Unit,
+    onOpenQrScanner: (deviceName: String) -> Unit,
+) {
+    val haptics = rememberChildHaptics()
+    var vpsUrl by remember { mutableStateOf(defaultVpsUrl) }
+    var code by remember { mutableStateOf("") }
+    var deviceName by remember { mutableStateOf(Build.MODEL ?: "Child Phone") }
+    var showServerDialog by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .ambientChildBackdrop()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 480.dp)
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.height(14.dp))
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.primary,
+                shadowElevation = 4.dp,
+                modifier = Modifier.size(66.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shield,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(34.dp),
+                    )
+                }
+            }
+            Text(
+                text = "Nirapod Child",
+                style = MaterialTheme.typography.headlineLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                text = "Pair this phone with your parent's Nirapod Family Lite app using a 6-digit code or QR scan.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+
+            ChildCard {
+                OutlinedTextField(
+                    value = deviceName,
+                    onValueChange = { deviceName = it },
+                    label = { Text("Device Label") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("child_name_input"),
+                    shape = MaterialTheme.shapes.medium,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) code = it },
+                    label = { Text("6-Digit Pairing Code") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    textStyle = MaterialTheme.typography.titleLarge.merge(TabularStyle).copy(letterSpacing = 4.sp),
+                    modifier = Modifier.fillMaxWidth().testTag("child_code_input"),
+                    shape = MaterialTheme.shapes.medium,
+                )
+
+                if (feedback.message != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = if (feedback.isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = feedback.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (feedback.isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+                Button(
+                    onClick = {
+                        haptics.confirm()
+                        onSubmitCode(vpsUrl, code, deviceName)
+                    },
+                    enabled = !feedback.isBusy && code.length == 6,
+                    modifier = Modifier.fillMaxWidth().height(52.dp).testTag("child_pair_button"),
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    if (feedback.isBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text("Pair This Device")
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        haptics.tap()
+                        onOpenQrScanner(deviceName)
+                    },
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("child_scan_qr_button"),
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Scan QR from Parent App")
+                }
+            }
+
+            TextButton(
+                onClick = {
+                    haptics.tick()
+                    showServerDialog = true
+                },
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Dns,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Server settings",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+
+    if (showServerDialog) {
+        AlertDialog(
+            onDismissRequest = { showServerDialog = false },
+            title = { Text("Server settings") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Leave default unless you host your own private Nirapod server.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = vpsUrl,
+                        onValueChange = { vpsUrl = it },
+                        label = { Text("Server URL (HTTPS)") },
+                        leadingIcon = { Icon(Icons.Outlined.Dns, contentDescription = null) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("child_vps_input"),
+                        shape = MaterialTheme.shapes.medium,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showServerDialog = false }) {
+                    Text("Done")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+fun MinimalHomeScreen(
+    pairing: ChildPairingState,
+    isConnected: Boolean,
+    perms: PermissionChecklistState,
+    onOpenProtectedSettings: () -> Unit,
+) {
+    val haptics = rememberChildHaptics()
+    val readyCount = listOf(
+        perms.locationGranted,
+        perms.cameraGranted && perms.micGranted,
+        perms.notificationListenerEnabled,
+        perms.deviceAdminActive,
+    ).count { it }
+
+    val pulseTransition = rememberInfiniteTransition(label = "shield_pulse")
+    val pulseScale by pulseTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.24f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "pulse_scale",
+    )
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "pulse_alpha",
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .ambientChildBackdrop()
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 460.dp)
+                .fillMaxSize()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Box(
+                modifier = Modifier.size(138.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isConnected) {
+                    Box(
+                        modifier = Modifier
+                            .size(106.dp)
+                            .graphicsLayer {
+                                scaleX = pulseScale
+                                scaleY = pulseScale
+                                alpha = pulseAlpha
+                            }
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                    )
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                    shadowElevation = 3.dp,
+                    modifier = Modifier.size(106.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shield,
+                            contentDescription = "Protected",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(48.dp),
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "Family Protection Active",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = pairing.deviceName.ifBlank { "Nirapod Child" },
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(14.dp))
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = if (isConnected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.tertiaryContainer,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (isConnected) OnlineGreen else MaterialTheme.colorScheme.tertiary),
+                    )
+                    Text(
+                        text = if (isConnected) "Connected to Parent" else "Reconnecting…",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isConnected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(28.dp))
+            ChildCard {
+                Text(
+                    text = "Protection Summary",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(10.dp))
+                SummaryLine("Core Setup", "$readyCount / 4 enabled")
+                SummaryLine("Anti-Uninstall Guard", if (perms.deviceAdminActive) "Active" else "Needs setup")
+                SummaryLine("Live Notifications", if (perms.notificationListenerEnabled) "Active" else "Needs setup")
+                SummaryLine("GPS Interval", formatIntervalLabel(pairing.locationIntervalSec))
+            }
+
+            Spacer(Modifier.height(20.dp))
+            OutlinedButton(
+                onClick = {
+                    haptics.tap()
+                    onOpenProtectedSettings()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("child_open_settings_button"),
+                shape = MaterialTheme.shapes.medium,
+            ) {
+                Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Parent Settings (PIN Locked)")
+            }
+        }
+    }
+}
+
+private fun formatIntervalLabel(seconds: Int): String {
+    val safe = seconds.coerceAtLeast(15)
+    return if (safe < 60) {
+        "Every $safe sec"
+    } else if (safe % 60 == 0) {
+        "Every ${safe / 60} min"
+    } else {
+        "Every ${safe / 60}m ${safe % 60}s"
+    }
+}
+
+@Composable
+private fun SummaryLine(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+@Composable
+fun PinGateScreen(
+    feedback: ChildUiFeedback,
+    onVerifyPin: (String) -> Unit,
+    onVerifyUnlock: (String) -> Unit,
+    onBack: () -> Unit,
+) {
+    BackHandler { onBack() }
+    val haptics = rememberChildHaptics()
+    var useUnlockCode by remember { mutableStateOf(false) }
+    var pinInput by remember { mutableStateOf("") }
+    var unlockInput by remember { mutableStateOf("") }
+    var shakeTrigger by remember { mutableIntStateOf(0) }
+
+    val shakeOffset = remember { Animatable(0f) }
+    LaunchedEffect(feedback.message, feedback.isError, feedback.isBusy) {
+        if (!feedback.isBusy && feedback.isError && feedback.message != null) {
+            haptics.reject()
+            shakeTrigger++
+            if (!useUnlockCode) pinInput = ""
+        }
+    }
+    LaunchedEffect(shakeTrigger) {
+        if (shakeTrigger > 0) {
+            listOf(-18f, 18f, -12f, 12f, -6f, 6f, 0f).forEach { target ->
+                shakeOffset.animateTo(target, animationSpec = tween(42))
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .ambientChildBackdrop()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 460.dp)
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    onClick = {
+                        haptics.tick()
+                        onBack()
+                    },
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                }
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "Parent Verification",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            }
+
+            Text(
+                text = "Enter your parent PIN or a one-time emergency unlock code to open protected settings.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    selected = !useUnlockCode,
+                    onClick = {
+                        haptics.tick()
+                        useUnlockCode = false
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                ) { Text("Parent PIN") }
+                SegmentedButton(
+                    selected = useUnlockCode,
+                    onClick = {
+                        haptics.tick()
+                        useUnlockCode = true
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                ) { Text("Unlock Code") }
+            }
+
+            AnimatedContent(
+                targetState = useUnlockCode,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                label = "pin_gate_mode",
+            ) { isUnlockMode ->
+                if (!isUnlockMode) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        ChildPinDots(
+                            filledCount = pinInput.length,
+                            maxCount = 6,
+                            isError = feedback.isError && feedback.message != null,
+                            modifier = Modifier.offset { IntOffset(shakeOffset.value.roundToInt(), 0) },
+                        )
+
+                        Box(
+                            modifier = Modifier.height(22.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (feedback.isBusy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            } else if (feedback.message != null) {
+                                Text(
+                                    text = feedback.message,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (feedback.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+
+                        ChildAnimatedPinKeypad(
+                            onDigit = { digit ->
+                                if (pinInput.length < 6 && !feedback.isBusy) {
+                                    haptics.tap()
+                                    pinInput += digit
+                                }
+                            },
+                            onBackspace = {
+                                if (pinInput.isNotEmpty() && !feedback.isBusy) {
+                                    haptics.tick()
+                                    pinInput = pinInput.dropLast(1)
+                                }
+                            },
+                            onConfirm = {
+                                if (pinInput.length in 4..6 && !feedback.isBusy) {
+                                    haptics.confirm()
+                                    onVerifyPin(pinInput)
+                                }
+                            },
+                            canConfirm = pinInput.length in 4..6 && !feedback.isBusy,
+                        )
+
+                        Spacer(Modifier.height(4.dp))
+                        Button(
+                            onClick = {
+                                haptics.confirm()
+                                onVerifyPin(pinInput)
+                            },
+                            enabled = !feedback.isBusy && pinInput.length in 4..6,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("child_verify_pin_button"),
+                            shape = MaterialTheme.shapes.medium,
+                        ) {
+                            Text("Unlock Settings")
+                        }
+                    }
+                } else {
+                    ChildCard {
+                        OutlinedTextField(
+                            value = unlockInput,
+                            onValueChange = { unlockInput = it.uppercase().take(10) },
+                            label = { Text("Emergency Unlock Code") },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.titleLarge.merge(TabularStyle).copy(letterSpacing = 3.sp),
+                            modifier = Modifier.fillMaxWidth().testTag("child_unlock_input"),
+                            shape = MaterialTheme.shapes.medium,
+                        )
+
+                        if (feedback.message != null) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = feedback.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (feedback.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            )
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+                        Button(
+                            onClick = {
+                                haptics.confirm()
+                                onVerifyUnlock(unlockInput)
+                            },
+                            enabled = !feedback.isBusy && unlockInput.length >= 4,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("child_verify_pin_button"),
+                            shape = MaterialTheme.shapes.medium,
+                        ) {
+                            if (feedback.isBusy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    strokeWidth = 2.dp,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text("Unlock Settings")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ProtectedSettingsScreen(
+    pairing: ChildPairingState,
+    perms: PermissionChecklistState,
+    feedback: ChildUiFeedback,
+    onRequestLocation: () -> Unit,
+    onRequestCameraMic: () -> Unit,
+    onOpenNotificationAccess: () -> Unit,
+    onRequestDeviceAdmin: () -> Unit,
+    onRequestBatteryOpt: () -> Unit,
+    onRequestScreenCapture: () -> Unit,
+    onTestHealth: (String) -> Unit,
+    onUnpair: () -> Unit,
+    onLockBack: () -> Unit,
+) {
+    BackHandler { onLockBack() }
+    val haptics = rememberChildHaptics()
+    var serverUrl by remember { mutableStateOf(pairing.vpsUrl) }
+    var showUnpairDialog by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .ambientChildBackdrop()
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = {
+                        haptics.tick()
+                        onLockBack()
+                    },
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Lock and go back")
+                }
+                Spacer(Modifier.width(4.dp))
+                Icon(Icons.Outlined.Settings, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Protected Settings",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            }
+
+            ChecklistRow(
+                icon = Icons.Rounded.LocationOn,
+                title = "Location Access",
+                subtitle = when {
+                    !perms.locationGranted -> "Grant foreground location first for adaptive GPS."
+                    !perms.backgroundLocationGranted -> "Step 2: Tap to allow \"All the time\" for background tracking."
+                    else -> "Foreground & background GPS monitoring enabled."
+                },
+                granted = perms.locationGranted && perms.backgroundLocationGranted,
+                actionLabel = if (perms.locationGranted && !perms.backgroundLocationGranted) "Upgrade" else "Enable",
+                onClick = {
+                    haptics.tap()
+                    onRequestLocation()
+                },
+            )
+            ChecklistRow(
+                icon = Icons.Rounded.Videocam,
+                title = "Camera & Microphone",
+                subtitle = "On-demand live camera and audio sharing.",
+                granted = perms.cameraGranted && perms.micGranted,
+                onClick = {
+                    haptics.tap()
+                    onRequestCameraMic()
+                },
+            )
+            ChecklistRow(
+                icon = Icons.Outlined.NotificationsActive,
+                title = "Live Notification Tracking",
+                subtitle = "Forwards non-sensitive notification summaries to parent.",
+                granted = perms.notificationListenerEnabled,
+                onClick = {
+                    haptics.tap()
+                    onOpenNotificationAccess()
+                },
+            )
+            ChecklistRow(
+                icon = Icons.Outlined.AdminPanelSettings,
+                title = "Anti-Uninstall Device Admin",
+                subtitle = "Helps guard Nirapod Child from unauthorized removal.",
+                granted = perms.deviceAdminActive,
+                onClick = {
+                    haptics.tap()
+                    onRequestDeviceAdmin()
+                },
+            )
+            ChecklistRow(
+                icon = Icons.Outlined.BatterySaver,
+                title = "Battery Optimization Exemption",
+                subtitle = "Keeps protection active reliably in the background.",
+                granted = perms.batteryExempt,
+                onClick = {
+                    haptics.tap()
+                    onRequestBatteryOpt()
+                },
+            )
+            ChecklistRow(
+                icon = Icons.AutoMirrored.Outlined.ScreenShare,
+                title = "Authorize Live Screen Share",
+                subtitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    "Single-use consent per session on Android 14+."
+                } else {
+                    "Allows on-demand live screen viewing."
+                },
+                granted = perms.screenShareAuthorized,
+                onClick = {
+                    haptics.tap()
+                    onRequestScreenCapture()
+                },
+            )
+
+            ChildCard {
+                OutlinedTextField(
+                    value = serverUrl,
+                    onValueChange = { serverUrl = it },
+                    label = { Text("Server URL (HTTPS)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
+                )
+                if (feedback.message != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = feedback.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (feedback.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = {
+                        haptics.tap()
+                        onTestHealth(serverUrl)
+                    },
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    Text("Test Connection")
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                TextButton(
+                    onClick = {
+                        haptics.tick()
+                        onLockBack()
+                    },
+                ) {
+                    Text("Lock & Exit")
+                }
+                TextButton(
+                    onClick = {
+                        haptics.tap()
+                        showUnpairDialog = true
+                    },
+                ) {
+                    Text("Unpair Device", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+    }
+
+    if (showUnpairDialog) {
+        AlertDialog(
+            onDismissRequest = { showUnpairDialog = false },
+            title = { Text("Unpair this device?") },
+            text = {
+                Text("This stops background protection and disconnects this phone from your parent's account until you re-pair it.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        haptics.reject()
+                        showUnpairDialog = false
+                        onUnpair()
+                    },
+                ) {
+                    Text("Unpair", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUnpairDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ChecklistRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    granted: Boolean,
+    actionLabel: String = "Enable",
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (granted) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
+        ),
+        shadowElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        if (granted) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceContainerLow,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (granted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (granted) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = "Enabled",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp),
+                )
+            } else {
+                Text(
+                    text = actionLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
+}

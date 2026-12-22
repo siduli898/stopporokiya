@@ -1,0 +1,78 @@
+<resources>
+    <string name="app_name">Nirapod Family Lite</string>
+    <string name="app_subtitle">Parent Companion</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_map">Map</string>
+    <string name="nav_guard">Guard</string>
+    <string name="nav_account">Account</string>
+
+    <!-- Onboarding & Auth -->
+    <string name="welcome_title">Calm, private family safety</string>
+    <string name="welcome_body">Private peer-to-peer screen, camera, audio, location, and PIN guard monitoring with low battery use.</string>
+    <string name="label_vps_url">Server URL (HTTPS)</string>
+    <string name="hint_vps_url">https://api.yourdomain.com</string>
+    <string name="action_test_connection">Test Connection</string>
+    <string name="action_server_settings">Server settings</string>
+    <string name="action_done">Done</string>
+    <string name="action_sign_in">Sign In</string>
+    <string name="action_register">Create Account</string>
+    <string name="label_email">Email address</string>
+    <string name="label_password">Password</string>
+    <string name="label_full_name">Parent name</string>
+
+    <!-- Dashboard -->
+    <string name="action_pair_device">Pair Child Device</string>
+    <string name="empty_devices_title">No child device paired yet</string>
+    <string name="empty_devices_body">Generate a 6-digit pairing code and enter it inside the Nirapod Child app to link devices securely.</string>
+    <string name="action_screen">Screen</string>
+    <string name="action_camera">Camera</string>
+    <string name="action_audio">Audio</string>
+    <string name="action_locate">Locate</string>
+
+    <!-- Pairing -->
+    <string name="pairing_title">Pair a Child Device</string>
+    <string name="pairing_subtitle">Enter this 6-digit code or scan the QR in the Nirapod Child app before it expires.</string>
+    <string name="action_generate_code">Generate New Code</string>
+    <string name="action_copy_code">Copy Code</string>
+    <string name="action_share_code">Share</string>
+
+    <!-- Live Session -->
+    <string name="session_screen_title">Live Screen Mirroring</string>
+    <string name="session_camera_title">Live Camera Sharing</string>
+    <string name="session_audio_title">Live Audio Sharing</string>
+    <string name="action_stop_session">End Session</string>
+    <string name="action_switch_camera">Flip Camera</string>
+    <string name="action_snapshot">Snapshot</string>
+
+    <!-- Map -->
+    <string name="action_ping_now">Ping Now</string>
+    <string name="action_open_maps">Open in Maps</string>
+    <string name="map_empty_title">Waiting for first GPS fix</string>
+    <string name="map_empty_body">Once your paired child device reports its location, its live pin and route trail will appear here.</string>
+
+    <!-- Guard -->
+    <string name="guard_title">Anti-Uninstall &amp; PIN Guard</string>
+    <string name="guard_lock_label">Anti-Uninstall Protection</string>
+    <string name="guard_lock_desc">Requires your parent PIN on the child device before removing the app or revoking Device Admin.</string>
+    <string name="action_update_pin">Update Child PIN</string>
+    <string name="action_emergency_unlock">Generate Emergency Unlock Code</string>
+
+    <!-- Account & License -->
+    <string name="license_title">Trial &amp; License</string>
+    <string name="label_license_key">License Key</string>
+    <string name="hint_license_key">NRPD-XXXX-XXXX-XXXX</string>
+    <string name="action_activate_license">Activate Key</string>
+    <string name="action_sign_out">Sign Out</string>
+    <string name="action_clear_cache">Clear Offline Cache</string>
+
+    <!-- Accessibility -->
+    <string name="cd_onboarding_hero">Calm illustration of two family devices sheltered by sage leaves</string>
+    <string name="cd_empty_devices">Illustration of two paired smartphones linked by a shield</string>
+    <string name="cd_guard_shield">Illustration of a soft forest sage shield with keyhole</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_pairing_qr">QR code for pairing child device</string>
+    <string name="cd_refresh">Refresh</string>
+    <string name="cd_settings">Settings</string>
+</resources>

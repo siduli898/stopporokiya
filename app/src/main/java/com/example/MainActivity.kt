@@ -1,0 +1,369 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.ui.components.rememberNirapodHaptics
+import com.example.ui.screens.AccountLicenseScreen
+import com.example.ui.screens.AuthOnboardingScreen
+import com.example.ui.screens.GuardScreen
+import com.example.ui.screens.HomeDashboardScreen
+import com.example.ui.screens.LiveMapScreen
+import com.example.ui.screens.LiveSessionScreen
+import com.example.ui.screens.PairingSheet
+import com.example.ui.theme.NirapodTheme
+import com.example.ui.viewmodel.MainViewModel
+
+const val ROUTE_HOME = "home"
+const val ROUTE_MAP = "map"
+const val ROUTE_GUARD = "guard"
+const val ROUTE_ACCOUNT = "account"
+
+private data class NavDestination(
+    val route: String,
+    val labelRes: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+)
+
+private val TopDestinations = listOf(
+    NavDestination(ROUTE_HOME, R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home),
+    NavDestination(ROUTE_MAP, R.string.nav_map, Icons.Filled.LocationOn, Icons.Outlined.LocationOn),
+    NavDestination(ROUTE_GUARD, R.string.nav_guard, Icons.Filled.Shield, Icons.Outlined.Shield),
+    NavDestination(ROUTE_ACCOUNT, R.string.nav_account, Icons.Filled.Person, Icons.Outlined.Person),
+)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            NirapodTheme {
+                NirapodParentApp()
+            }
+        }
+    }
+}
+
+@Composable
+private fun NirapodParentApp(
+    viewModel: MainViewModel = viewModel(),
+) {
+    val authSession by viewModel.authSession.collectAsStateWithLifecycle()
+    val authForm by viewModel.authForm.collectAsStateWithLifecycle()
+    val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
+    val licenseInfo by viewModel.licenseInfo.collectAsStateWithLifecycle()
+    val licenseUiState by viewModel.licenseUiState.collectAsStateWithLifecycle()
+    val settings by viewModel.appSettings.collectAsStateWithLifecycle()
+    val devices by viewModel.devices.collectAsStateWithLifecycle()
+    val selectedDeviceId by viewModel.selectedDeviceId.collectAsStateWithLifecycle()
+    val locationHistory by viewModel.locationHistory.collectAsStateWithLifecycle()
+    val historyRange by viewModel.historyRange.collectAsStateWithLifecycle()
+    val recentEvents by viewModel.recentEvents.collectAsStateWithLifecycle()
+    val isRefreshing by viewModel.isRefreshingDevices.collectAsStateWithLifecycle()
+    val pairingState by viewModel.pairingState.collectAsStateWithLifecycle()
+    val liveSession by viewModel.liveSession.collectAsStateWithLifecycle()
+    val rtcPeerState by viewModel.rtcPeerState.collectAsStateWithLifecycle()
+    val hasVideoFrame by viewModel.hasVideoFrame.collectAsStateWithLifecycle()
+    val guardState by viewModel.guardState.collectAsStateWithLifecycle()
+    val childNotifications by viewModel.childNotifications.collectAsStateWithLifecycle()
+
+    val haptics = rememberNirapodHaptics()
+    val navContextForToast = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) {
+        viewModel.snackbar.collect { message ->
+            snackbarHostState.showSnackbar(message)
+        }
+    }
+
+    // Active full-screen live session overlays everything cleanly
+    if (liveSession.isActive) {
+        LiveSessionScreen(
+            state = liveSession,
+            rtcPeerState = rtcPeerState,
+            hasVideoFrame = hasVideoFrame,
+            eglBase = viewModel.webRtc.eglBase,
+            onAttachRenderer = viewModel::attachVideoRenderer,
+            onDetachRenderer = viewModel::detachVideoRenderer,
+            onToggleQuality = viewModel::toggleSessionQuality,
+            onSwitchCamera = viewModel::switchCameraLens,
+            onToggleMute = viewModel::toggleMute,
+            onToggleSpeaker = viewModel::toggleSpeakerRoute,
+            onSnapshotFeedback = { msg ->
+                android.widget.Toast.makeText(
+                    navContextForToast,
+                    msg,
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            },
+            onEndSession = { viewModel.stopLiveSession(sendStopCommand = true) },
+        )
+        return
+    }
+
+    if (!authSession.isAuthenticated) {
+        AuthOnboardingScreen(
+            formState = authForm,
+            onVpsUrlChange = viewModel::updateVpsUrlInput,
+            onTestConnection = viewModel::testVpsConnection,
+            onSignIn = viewModel::signIn,
+            onRegister = viewModel::register,
+        )
+        return
+    }
+
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route ?: ROUTE_HOME
+    val selectedDevice = devices.firstOrNull { it.id == selectedDeviceId } ?: devices.firstOrNull()
+
+    val navigateTab: (String) -> Unit = { route ->
+        if (currentRoute != route) {
+            haptics.tick()
+            navController.navigate(route) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 700.dp
+
+        Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            containerColor = MaterialTheme.colorScheme.background,
+            floatingActionButton = {
+                if (currentRoute == ROUTE_HOME && devices.isNotEmpty()) {
+                    FloatingActionButton(
+                        onClick = {
+                            haptics.tap()
+                            viewModel.openPairingSheet()
+                        },
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
+                        modifier = Modifier.testTag("fab_pair_device"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = stringResource(R.string.action_pair_device),
+                        )
+                    }
+                }
+            },
+            bottomBar = {
+                if (!useRail) {
+                    androidx.compose.foundation.layout.Column {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            tonalElevation = 0.dp,
+                        ) {
+                            TopDestinations.forEach { dest ->
+                                val selected = currentRoute == dest.route
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { navigateTab(dest.route) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                            contentDescription = stringResource(dest.labelRes),
+                                        )
+                                    },
+                                    label = { Text(stringResource(dest.labelRes)) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    ),
+                                    modifier = Modifier.testTag("nav_${dest.route}"),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                if (useRail) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
+                    ) {
+                        TopDestinations.forEach { dest ->
+                            val selected = currentRoute == dest.route
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { navigateTab(dest.route) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                        contentDescription = stringResource(dest.labelRes),
+                                    )
+                                },
+                                label = { Text(stringResource(dest.labelRes)) },
+                            )
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.weight(1f)) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = ROUTE_HOME,
+                        enterTransition = {
+                            fadeIn(animationSpec = tween(220)) +
+                                slideInVertically(animationSpec = tween(240)) { it / 28 }
+                        },
+                        exitTransition = {
+                            fadeOut(animationSpec = tween(160))
+                        },
+                    ) {
+                        composable(ROUTE_HOME) {
+                            HomeDashboardScreen(
+                                authSession = authSession,
+                                connectionState = connectionState,
+                                licenseInfo = licenseInfo,
+                                devices = devices,
+                                selectedDeviceId = selectedDevice?.id,
+                                recentEvents = recentEvents,
+                                isRefreshing = isRefreshing,
+                                onRefresh = viewModel::refreshDevices,
+                                onOpenPairing = viewModel::openPairingSheet,
+                                onOpenAccount = { navigateTab(ROUTE_ACCOUNT) },
+                                onSelectDevice = viewModel::selectDevice,
+                                onStartStream = { device, mode -> viewModel.startLiveSession(device, mode) },
+                                onOpenMap = { device ->
+                                    viewModel.selectDevice(device.id)
+                                    navigateTab(ROUTE_MAP)
+                                },
+                                onUnpairDevice = viewModel::unpairDevice,
+                            )
+                        }
+                        composable(ROUTE_MAP) {
+                            LiveMapScreen(
+                                device = selectedDevice,
+                                devices = devices,
+                                onSelectDevice = viewModel::selectDevice,
+                                locationHistory = locationHistory,
+                                historyRange = historyRange,
+                                settings = settings,
+                                onHistoryRangeChange = viewModel::setHistoryRange,
+                                onPingNow = viewModel::pingLocation,
+                                onSelectInterval = viewModel::setLocationInterval,
+                                onOpenPairing = viewModel::openPairingSheet,
+                                onShowMessage = { msg -> viewModel.emitMessage(msg) },
+                            )
+                        }
+                        composable(ROUTE_GUARD) {
+                            GuardScreen(
+                                device = selectedDevice,
+                                devices = devices,
+                                onSelectDevice = viewModel::selectDevice,
+                                guardState = guardState,
+                                notifications = childNotifications,
+                                onToggleAntiUninstall = viewModel::toggleAntiUninstall,
+                                onUpdatePin = viewModel::updateGuardPin,
+                                onGenerateUnlock = viewModel::generateEmergencyUnlock,
+                                onRefreshNotifications = viewModel::refreshNotifications,
+                                onClearNotifications = viewModel::clearNotifications,
+                                onOpenPairing = viewModel::openPairingSheet,
+                                onShowMessage = { msg -> viewModel.emitMessage(msg) },
+                            )
+                        }
+                        composable(ROUTE_ACCOUNT) {
+                            AccountLicenseScreen(
+                                authSession = authSession,
+                                connectionState = connectionState,
+                                licenseInfo = licenseInfo,
+                                licenseUiState = licenseUiState,
+                                settings = settings,
+                                onRefreshLicense = viewModel::refreshLicense,
+                                onActivateLicense = viewModel::activateLicense,
+                                onUpdateQuality = viewModel::updateQualityDefault,
+                                onUpdateAutoStop = viewModel::updateAutoStopMinutes,
+                                onToggleNotifyBattery = viewModel::toggleNotifyBatteryLow,
+                                onToggleNotifyGuard = viewModel::toggleNotifyGuardChange,
+                                onClearCache = viewModel::clearLocalCache,
+                                onSignOut = viewModel::signOut,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    PairingSheet(
+        state = pairingState,
+        onDismiss = viewModel::closePairingSheet,
+        onRegenerate = viewModel::generatePairingCode,
+        onCopied = { msg -> viewModel.emitMessage(msg) },
+    )
+}
