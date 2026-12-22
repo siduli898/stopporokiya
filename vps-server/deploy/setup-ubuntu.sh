@@ -3,9 +3,9 @@ set -euo pipefail
 
 # Nirapod Family Lite — Automated Ubuntu 22.04/24.04 VPS Setup Script
 # Run directly on your VPS via SSH:
-#   sudo bash deploy/setup-ubuntu.sh ivps72.allserverdns.com 141.229.76.79 you@example.com
+#   sudo bash deploy/setup-ubuntu.sh 141.229.76.79.nip.io 141.229.76.79 you@example.com
 
-DOMAIN="${1:-ivps72.allserverdns.com}"
+DOMAIN="${1:-141.229.76.79.nip.io}"
 PUBLIC_IP="${2:-141.229.76.79}"
 CERT_EMAIL="${3:-admin@${DOMAIN}}"
 APP_DIR="/opt/nirapod/vps-server"
@@ -72,19 +72,59 @@ ufw allow 443/tcp
 ufw allow 3478/tcp
 ufw allow 3478/udp
 ufw allow 5349/tcp
+ufw allow 5349/udp
 ufw allow 49152:65535/udp
 ufw --force enable
 
 echo "==> Obtaining Let's Encrypt TLS certificate for ${DOMAIN}..."
-systemctl stop nginx || true
-certbot certonly --standalone -d "$DOMAIN" --non-interactive --agree-tos -m "$CERT_EMAIL"
+mkdir -p /var/www/html/.well-known/acme-challenge
+# Bootstrap an HTTP-only vhost so the webroot challenge can be served while issuing
+# the first certificate (also keeps renewals working without stopping Nginx).
+cat > /etc/nginx/sites-available/nirapod <<EOF
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${DOMAIN};
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/html;
+    }
+
+    location / {
+        return 404;
+    }
+}
+EOF
+ln -sf /etc/nginx/sites-available/nirapod /etc/nginx/sites-enabled/nirapod
+rm -f /etc/nginx/sites-enabled/default
+nginx -t
+systemctl enable --now nginx
+systemctl reload nginx
+if [[ ! -f "/etc/letsencrypt/live/${DOMAIN}/fullchain.pem" ]]; then
+  certbot certonly --webroot -w /var/www/html -d "$DOMAIN" --non-interactive --agree-tos -m "$CERT_EMAIL"
+fi
 
 echo "==> Configuring Nginx reverse proxy..."
 sed "s/DOMAIN_PLACEHOLDER/${DOMAIN}/g" "$APP_DIR/deploy/nginx-nirapod.conf" > /etc/nginx/sites-available/nirapod
 ln -sf /etc/nginx/sites-available/nirapod /etc/nginx/sites-enabled/nirapod
 rm -f /etc/nginx/sites-enabled/default
 nginx -t
-systemctl enable --now nginx
+systemctl reload nginx
+
+echo "==> Staging TLS certificates for coturn..."
+install -d -o turnserver -g turnserver -m 700 /etc/coturn/certs
+install -o turnserver -g turnserver -m 600 "/etc/letsencrypt/live/${DOMAIN}/fullchain.pem" /etc/coturn/certs/fullchain.pem
+install -o turnserver -g turnserver -m 600 "/etc/letsencrypt/live/${DOMAIN}/privkey.pem" /etc/coturn/certs/privkey.pem
+mkdir -p /etc/letsencrypt/renewal-hooks/deploy
+cat > /etc/letsencrypt/renewal-hooks/deploy/coturn-certs.sh <<HOOK
+#!/bin/sh
+set -e
+install -d -o turnserver -g turnserver -m 700 /etc/coturn/certs
+install -o turnserver -g turnserver -m 600 /etc/letsencrypt/live/${DOMAIN}/fullchain.pem /etc/coturn/certs/fullchain.pem
+install -o turnserver -g turnserver -m 600 /etc/letsencrypt/live/${DOMAIN}/privkey.pem /etc/coturn/certs/privkey.pem
+systemctl restart coturn
+HOOK
+chmod 755 /etc/letsencrypt/renewal-hooks/deploy/coturn-certs.sh
 
 echo "==> Configuring coturn STUN/TURN relay..."
 sed -e "s/DOMAIN_PLACEHOLDER/${DOMAIN}/g" \
@@ -92,10 +132,10 @@ sed -e "s/DOMAIN_PLACEHOLDER/${DOMAIN}/g" \
     -e "s/TURN_SECRET_PLACEHOLDER/${TURN_SECRET}/g" \
     "$APP_DIR/deploy/turnserver.conf.template" > /etc/turnserver.conf
 sed -i 's/^#*TURNSERVER_ENABLED=.*/TURNSERVER_ENABLED=1/' /etc/default/coturn || echo 'TURNSERVER_ENABLED=1' >> /etc/default/coturn
-usermod -aG ssl-cert turnserver || true
 chmod 640 /etc/turnserver.conf
 chown root:turnserver /etc/turnserver.conf
 systemctl enable --now coturn
+systemctl restart coturn
 
 echo "==> Enabling Nirapod API systemd service..."
 cp "$APP_DIR/deploy/nirapod-api.service" /etc/systemd/system/nirapod-api.service

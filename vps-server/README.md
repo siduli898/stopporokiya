@@ -8,13 +8,13 @@ Upload the `vps-server/` folder to `/opt/nirapod/vps-server` (for example with `
 
 ```bash
 cd /opt/nirapod/vps-server
-sudo bash deploy/setup-ubuntu.sh ivps72.allserverdns.com 141.229.76.79 your-email@example.com
+sudo bash deploy/setup-ubuntu.sh 141.229.76.79.nip.io 141.229.76.79 your-email@example.com
 ```
 
 Verify the server is live:
 
 ```bash
-curl https://ivps72.allserverdns.com/health
+curl https://141.229.76.79.nip.io/health
 sudo systemctl status nirapod-api
 sudo systemctl status coturn
 ```
@@ -43,9 +43,9 @@ sudo -u nirapod npm run license:revoke -- --key=NRPD-XXXX-XXXX-XXXX
 
 ## 3. Android Parent App Connection
 
-The **Nirapod Family Lite Parent App** defaults to `https://ivps72.allserverdns.com` and connects over:
-- HTTPS REST API: `https://ivps72.allserverdns.com/api/v1/*`
-- WSS Signaling: `wss://ivps72.allserverdns.com/ws/signal?token=<jwt>`
+The **Nirapod Family Lite Parent App** defaults to `https://141.229.76.79.nip.io` and connects over:
+- HTTPS REST API: `https://141.229.76.79.nip.io/api/v1/*`
+- WSS Signaling: `wss://141.229.76.79.nip.io/ws/signal?token=<jwt>`
 
 ## 4. Child App API Endpoints (Ready for Next Build)
 

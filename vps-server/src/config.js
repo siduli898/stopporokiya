@@ -15,7 +15,7 @@ export const config = {
   port: Number(process.env.PORT || 3000),
   host: process.env.HOST || '127.0.0.1',
   nodeEnv: process.env.NODE_ENV || 'development',
-  publicDomain: (process.env.PUBLIC_DOMAIN || 'ivps72.allserverdns.com').trim(),
+  publicDomain: (process.env.PUBLIC_DOMAIN || '141.229.76.79.nip.io').trim(),
   publicIp: (process.env.PUBLIC_IP || '141.229.76.79').trim(),
   databasePath: path.resolve(process.env.DATABASE_PATH || './data/nirapod.db'),
   jwtSecret: requireSecret('JWT_SECRET'),

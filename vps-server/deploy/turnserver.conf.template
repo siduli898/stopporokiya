@@ -13,9 +13,10 @@ server-name=DOMAIN_PLACEHOLDER
 use-auth-secret
 static-auth-secret=TURN_SECRET_PLACEHOLDER
 
-# TLS cert from Let's Encrypt
-cert=/etc/letsencrypt/live/DOMAIN_PLACEHOLDER/fullchain.pem
-pkey=/etc/letsencrypt/live/DOMAIN_PLACEHOLDER/privkey.pem
+# TLS cert from Let's Encrypt (copied to /etc/coturn/certs by setup + renewal hook
+# because /etc/letsencrypt/live is root-only and unreadable by the turnserver user)
+cert=/etc/coturn/certs/fullchain.pem
+pkey=/etc/coturn/certs/privkey.pem
 
 # UDP relay port range (match UFW firewall rules)
 min-port=49152
@@ -30,5 +31,5 @@ max-bps=125000
 total-quota=100
 user-quota=4
 stale-nonce=600
-log-file=/var/log/turnserver.log
+log-file=stdout
 simple-log
