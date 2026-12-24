@@ -85,24 +85,24 @@ private val NirapodDarkColorScheme = darkColorScheme(
 @Composable
 fun Modifier.ambientSageBackdrop(): Modifier {
     val base = MaterialTheme.colorScheme.background
-    val sageGlow = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
-    val sandGlow = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.34f)
+    val iceGlow = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.68f)
+    val warmGlow = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.38f)
     return this.drawBehind {
         drawRect(color = base)
-        val radiusTop = size.maxDimension * 0.72f
+        val radiusTop = size.maxDimension * 0.78f
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(sageGlow, Color.Transparent),
+                colors = listOf(iceGlow, Color.Transparent),
                 center = Offset(size.width * 0.08f, size.height * 0.02f),
                 radius = radiusTop,
             ),
             radius = radiusTop,
             center = Offset(size.width * 0.08f, size.height * 0.02f),
         )
-        val radiusBottom = size.maxDimension * 0.65f
+        val radiusBottom = size.maxDimension * 0.68f
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(sandGlow, Color.Transparent),
+                colors = listOf(warmGlow, Color.Transparent),
                 center = Offset(size.width * 0.96f, size.height * 0.88f),
                 radius = radiusBottom,
             ),

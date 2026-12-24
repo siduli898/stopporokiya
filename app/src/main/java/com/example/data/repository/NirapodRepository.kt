@@ -18,17 +18,22 @@ import com.example.data.model.IceServerConfig
 import com.example.data.model.LicenseInfo
 import com.example.data.model.LicenseStatus
 import com.example.data.model.LocationPoint
+import com.example.data.model.AppUpdateInfo
 import com.example.data.model.PairingCode
+import com.example.data.model.SafeZone
 import com.example.data.model.UiResult
 import com.example.data.remote.ActivateLicenseRequest
 import com.example.data.remote.ChildDeviceDto
+import com.example.data.remote.CreateSafeZoneRequest
 import com.example.data.remote.GuardPinRequest
 import com.example.data.remote.GuardToggleRequest
 import com.example.data.remote.LicenseDto
 import com.example.data.remote.LoginRequest
 import com.example.data.remote.RefreshRequest
 import com.example.data.remote.RegisterRequest
+import com.example.data.remote.SafeZoneDto
 import com.example.data.remote.SignalEvent
+import com.example.data.remote.UpdateSafeZoneRequest
 import com.example.data.remote.VpsClientFactory
 import com.example.data.webrtc.WebRtcSessionManager
 import kotlinx.coroutines.CoroutineScope
@@ -153,6 +158,22 @@ class NirapodRepository(
                 )
                 val sevenDaysAgo = System.currentTimeMillis() - 7L * 24L * 3_600_000L
                 db.locationDao().pruneOlderThan(sevenDaysAgo)
+            }
+            is SignalEvent.GeofenceAlert -> {
+                val verb = if (event.transition == "exit") "left" else "entered"
+                db.activityEventDao().insert(
+                    ActivityEventEntity(
+                        deviceId = event.deviceId,
+                        category = "geofence",
+                        title = "${event.deviceName} $verb ${event.zoneName}",
+                        detail = if (event.transition == "exit") {
+                            "Outside safe zone (${event.distanceMeters} m away)."
+                        } else {
+                            "Back inside safe zone."
+                        },
+                        createdAt = event.occurredAtMs,
+                    ),
+                )
             }
             else -> Unit
         }
@@ -530,6 +551,120 @@ class NirapodRepository(
             }
         }
 
+    suspend fun fetchSafeZones(deviceId: String): UiResult<List<SafeZone>> =
+        withContext(Dispatchers.IO) {
+            val url = prefs.getVpsUrl()
+            if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+            runCatching {
+                val response = clientFactory.getService(url).getSafeZones(deviceId)
+                if (response.isSuccessful && response.body() != null) {
+                    UiResult.Success(response.body()!!.map { it.toDomain() })
+                } else {
+                    UiResult.Error(
+                        clientFactory.parseError(response.errorBody()?.string(), "Could not load safe zones."),
+                        response.code(),
+                    )
+                }
+            }.getOrElse { ex ->
+                UiResult.Error(friendlyNetworkError(ex))
+            }
+        }
+
+    suspend fun createSafeZone(
+        deviceId: String,
+        name: String,
+        latitude: Double,
+        longitude: Double,
+        radiusMeters: Int,
+    ): UiResult<SafeZone> = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+        runCatching {
+            val response = clientFactory.getService(url).createSafeZone(
+                deviceId = deviceId,
+                request = CreateSafeZoneRequest(name.trim(), latitude, longitude, radiusMeters),
+            )
+            if (response.isSuccessful && response.body() != null) {
+                UiResult.Success(response.body()!!.toDomain())
+            } else {
+                UiResult.Error(
+                    clientFactory.parseError(response.errorBody()?.string(), "Could not create safe zone."),
+                    response.code(),
+                )
+            }
+        }.getOrElse { ex ->
+            UiResult.Error(friendlyNetworkError(ex))
+        }
+    }
+
+    suspend fun toggleSafeZone(
+        deviceId: String,
+        zoneId: String,
+        isActive: Boolean,
+    ): UiResult<SafeZone> = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+        runCatching {
+            val response = clientFactory.getService(url).updateSafeZone(
+                deviceId = deviceId,
+                zoneId = zoneId,
+                request = UpdateSafeZoneRequest(isActive = isActive),
+            )
+            if (response.isSuccessful && response.body() != null) {
+                UiResult.Success(response.body()!!.toDomain())
+            } else {
+                UiResult.Error(
+                    clientFactory.parseError(response.errorBody()?.string(), "Could not update safe zone."),
+                    response.code(),
+                )
+            }
+        }.getOrElse { ex ->
+            UiResult.Error(friendlyNetworkError(ex))
+        }
+    }
+
+    suspend fun deleteSafeZone(deviceId: String, zoneId: String): UiResult<Unit> =
+        withContext(Dispatchers.IO) {
+            val url = prefs.getVpsUrl()
+            if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+            runCatching {
+                val response = clientFactory.getService(url).deleteSafeZone(deviceId, zoneId)
+                if (response.isSuccessful) UiResult.Success(Unit)
+                else UiResult.Error("Could not remove safe zone.", response.code())
+            }.getOrElse { ex ->
+                UiResult.Error(friendlyNetworkError(ex))
+            }
+        }
+
+    suspend fun checkAppUpdate(currentVersionCode: Int): UiResult<AppUpdateInfo> =
+        withContext(Dispatchers.IO) {
+            val url = prefs.getVpsUrl()
+            if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+            runCatching {
+                val response = clientFactory.getUnauthenticatedService(url)
+                    .checkAppUpdate(app = "parent", versionCode = currentVersionCode)
+                if (response.isSuccessful && response.body() != null) {
+                    val body = response.body()!!
+                    UiResult.Success(
+                        AppUpdateInfo(
+                            app = body.app,
+                            updateAvailable = body.updateAvailable,
+                            latestVersionCode = body.latestVersionCode,
+                            latestVersionName = body.latestVersionName,
+                            mandatory = body.mandatory,
+                            releaseNotes = body.releaseNotes,
+                            apkUrl = body.apkUrl,
+                            sha256 = body.sha256,
+                        ),
+                    )
+                } else {
+                    UiResult.Error("Could not check for updates.", response.code())
+                }
+            }.getOrElse { ex ->
+                UiResult.Error(friendlyNetworkError(ex))
+            }
+        }
+
     suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
         prefs.updateSettings(transform)
     }
@@ -622,4 +757,17 @@ class NirapodRepository(
             serverTimeMs = serverTimeMs,
         )
     }
+
+    private fun SafeZoneDto.toDomain() = SafeZone(
+        id = id,
+        deviceId = deviceId,
+        name = name,
+        latitude = latitude,
+        longitude = longitude,
+        radiusMeters = radiusMeters,
+        isActive = isActive,
+        lastState = lastState,
+        createdAtMs = createdAtMs,
+        updatedAtMs = updatedAtMs,
+    )
 }

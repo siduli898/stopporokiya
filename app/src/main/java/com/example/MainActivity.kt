@@ -121,6 +121,9 @@ private fun NirapodParentApp(
     val hasVideoFrame by viewModel.hasVideoFrame.collectAsStateWithLifecycle()
     val guardState by viewModel.guardState.collectAsStateWithLifecycle()
     val childNotifications by viewModel.childNotifications.collectAsStateWithLifecycle()
+    val safeZones by viewModel.safeZones.collectAsStateWithLifecycle()
+    val locationPingStatus by viewModel.locationPingStatus.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     val haptics = rememberNirapodHaptics()
     val navContextForToast = LocalContext.current
@@ -312,11 +315,16 @@ private fun NirapodParentApp(
                                 devices = devices,
                                 onSelectDevice = viewModel::selectDevice,
                                 locationHistory = locationHistory,
+                                safeZones = safeZones,
+                                locationPingStatus = locationPingStatus,
                                 historyRange = historyRange,
                                 settings = settings,
                                 onHistoryRangeChange = viewModel::setHistoryRange,
                                 onPingNow = viewModel::pingLocation,
                                 onSelectInterval = viewModel::setLocationInterval,
+                                onCreateSafeZone = viewModel::createSafeZone,
+                                onToggleSafeZone = viewModel::toggleSafeZone,
+                                onDeleteSafeZone = viewModel::deleteSafeZone,
                                 onOpenPairing = viewModel::openPairingSheet,
                                 onShowMessage = { msg -> viewModel.emitMessage(msg) },
                             )
@@ -343,9 +351,12 @@ private fun NirapodParentApp(
                                 connectionState = connectionState,
                                 licenseInfo = licenseInfo,
                                 licenseUiState = licenseUiState,
+                                updateState = updateState,
                                 settings = settings,
                                 onRefreshLicense = viewModel::refreshLicense,
                                 onActivateLicense = viewModel::activateLicense,
+                                onCheckForUpdates = viewModel::checkForUpdates,
+                                onDismissUpdateDialog = viewModel::dismissUpdateDialog,
                                 onUpdateQuality = viewModel::updateQualityDefault,
                                 onUpdateAutoStop = viewModel::updateAutoStopMinutes,
                                 onToggleNotifyBattery = viewModel::toggleNotifyBatteryLow,

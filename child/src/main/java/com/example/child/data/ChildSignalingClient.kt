@@ -102,6 +102,16 @@ class ChildSignalingClient(
         }
     }
 
+    fun reconnectNow() {
+        if (!shouldReconnect || baseUrl.isBlank() || token.isBlank()) return
+        if (socket != null && _isConnected.value) return
+        reconnectJob?.cancel()
+        attempt = 0
+        runCatching { socket?.cancel() }
+        socket = null
+        open()
+    }
+
     fun disconnect() {
         shouldReconnect = false
         reconnectJob?.cancel()
@@ -133,6 +143,16 @@ class ChildSignalingClient(
 
     fun sendAudioLevel(sessionId: String, level: Float) {
         send(JSONObject().put("type", "audio.level").put("sessionId", sessionId).put("level", level.toDouble()))
+    }
+
+    fun sendLocationStatus(status: String, message: String) {
+        send(
+            JSONObject()
+                .put("type", "location.status")
+                .put("status", status)
+                .put("message", message)
+                .put("occurredAtMs", System.currentTimeMillis()),
+        )
     }
 
     private fun send(json: JSONObject) {

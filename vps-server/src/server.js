@@ -3,8 +3,10 @@ import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import websocket from '@fastify/websocket';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { config } from './config.js';
-import { openDatabase, buildDeviceDto, buildLicenseDto } from './db.js';
+import { openDatabase, buildDeviceDto, buildLicenseDto, buildSafeZoneDto } from './db.js';
 import {
   createTurnCredentials,
   generateEmergencyUnlockCode,
@@ -125,14 +127,105 @@ function isValidEmail(email) {
   return typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 }
 
+function haversineMeters(lat1, lng1, lat2, lng2) {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6_371_000;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a = Math.sin(dLat / 2) ** 2
+    + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+function evaluateSafeZones(deviceId, parentId, lat, lng, occurredAtMs) {
+  const zones = db.prepare('SELECT * FROM safe_zones WHERE device_id = ? AND is_active = 1').all(deviceId);
+  if (zones.length === 0) return;
+  const device = db.prepare('SELECT name FROM devices WHERE id = ?').get(deviceId);
+  const deviceName = device ? device.name : 'Child Device';
+
+  for (const zone of zones) {
+    const dist = haversineMeters(lat, lng, zone.latitude, zone.longitude);
+    const nextState = dist <= zone.radius_meters ? 'inside' : 'outside';
+    const prevState = zone.last_state;
+    if (prevState !== nextState) {
+      db.prepare('UPDATE safe_zones SET last_state = ?, updated_at_ms = ? WHERE id = ?')
+        .run(nextState, occurredAtMs, zone.id);
+      // Emit alert on real transitions (ignore initial unknown baseline unless outside)
+      if (prevState === 'inside' || prevState === 'outside' || nextState === 'outside') {
+        sendToParent(parentId, {
+          type: 'geofence.alert',
+          zoneId: zone.id,
+          zoneName: zone.name,
+          deviceId,
+          deviceName,
+          transition: nextState === 'outside' ? 'exit' : 'enter',
+          latitude: lat,
+          longitude: lng,
+          distanceMeters: Math.round(dist),
+          occurredAtMs,
+        });
+      }
+    }
+  }
+}
+
+function readReleasesManifest() {
+  const manifestPath = path.resolve(path.dirname(config.databasePath), 'releases.json');
+  try {
+    if (!fs.existsSync(manifestPath)) return null;
+    return JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  } catch (err) {
+    fastify.log.warn(err, 'Failed to parse releases.json');
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------------------
-// Health Check
+// Health Check & Self-Hosted App Update Check
 // ---------------------------------------------------------------------------
 fastify.get('/health', async () => ({
   status: 'ok',
-  version: '1.0.0',
+  version: '1.1.0',
   serverTimeMs: Date.now(),
 }));
+
+fastify.get('/api/v1/app/update', async (request, reply) => {
+  const appKey = String((request.query && request.query.app) || '').trim().toLowerCase();
+  const currentCode = Number((request.query && request.query.versionCode) || 0);
+  if (appKey !== 'parent' && appKey !== 'child') {
+    return reply.code(400).send({ error: 'invalid_app', message: 'Query parameter app must be parent or child.' });
+  }
+  const safeCurrent = Number.isFinite(currentCode) && currentCode > 0 ? Math.floor(currentCode) : 0;
+  const manifest = readReleasesManifest();
+  const entry = manifest && manifest[appKey];
+  if (!entry || !Number.isFinite(Number(entry.versionCode))) {
+    return reply.send({
+      app: appKey,
+      updateAvailable: false,
+      latestVersionCode: safeCurrent,
+      latestVersionName: '',
+      mandatory: false,
+      releaseNotes: '',
+      apkUrl: null,
+      sha256: null,
+    });
+  }
+
+  const latestCode = Math.floor(Number(entry.versionCode));
+  const apkUrl = typeof entry.apkUrl === 'string' && /^https:\/\//i.test(entry.apkUrl.trim())
+    ? entry.apkUrl.trim()
+    : null;
+  return reply.send({
+    app: appKey,
+    updateAvailable: latestCode > safeCurrent && Boolean(apkUrl),
+    latestVersionCode: latestCode,
+    latestVersionName: String(entry.versionName || ''),
+    mandatory: Boolean(entry.mandatory),
+    releaseNotes: String(entry.releaseNotes || ''),
+    apkUrl,
+    sha256: entry.sha256 ? String(entry.sha256).trim() : null,
+  });
+});
 
 // ---------------------------------------------------------------------------
 // Parent Auth & 3-Day Trial
@@ -273,7 +366,7 @@ fastify.post('/api/v1/pairing/create', async (request, reply) => {
     code = generatePairingCodeDigits();
   }
   const qrPayload = JSON.stringify({
-    app: 'nirapod-family-lite',
+    app: 'astha-family',
     server: `https://${config.publicDomain}`,
     code,
     exp: expiresAtMs,
@@ -317,6 +410,100 @@ fastify.get('/api/v1/devices/:id/location/history', async (request, reply) => {
       recordedAtMs: r.recorded_at_ms,
     })),
   );
+});
+
+// ---------------------------------------------------------------------------
+// Parent Safe Zones (Geofencing)
+// ---------------------------------------------------------------------------
+fastify.get('/api/v1/devices/:id/safe-zones', async (request, reply) => {
+  const parent = requireParent(request, reply);
+  if (!parent) return;
+  const deviceId = String(request.params.id || '');
+  const device = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, parent.sub);
+  if (!device) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
+
+  const rows = db.prepare('SELECT * FROM safe_zones WHERE device_id = ? ORDER BY created_at_ms DESC').all(deviceId);
+  return reply.send(rows.map(buildSafeZoneDto));
+});
+
+fastify.post('/api/v1/devices/:id/safe-zones', async (request, reply) => {
+  const parent = requireParent(request, reply);
+  if (!parent) return;
+  const deviceId = String(request.params.id || '');
+  const device = db.prepare('SELECT * FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, parent.sub);
+  if (!device) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
+
+  const body = request.body || {};
+  const name = String(body.name || '').trim().slice(0, 60);
+  const lat = Number(body.latitude);
+  const lng = Number(body.longitude);
+  const radius = Math.max(50, Math.min(10_000, Math.round(Number(body.radiusMeters || 250))));
+  if (!name) {
+    return reply.code(400).send({ error: 'invalid_name', message: 'Safe zone name is required.' });
+  }
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    return reply.code(400).send({ error: 'invalid_coordinates', message: 'Valid coordinates required.' });
+  }
+
+  const count = db.prepare('SELECT COUNT(*) AS cnt FROM safe_zones WHERE device_id = ?').get(deviceId).cnt;
+  if (count >= 12) {
+    return reply.code(403).send({ error: 'zone_limit', message: 'Maximum 12 safe zones per device.' });
+  }
+
+  const nowMs = Date.now();
+  const id = crypto.randomUUID();
+  let initialState = null;
+  if (device.latitude != null && device.longitude != null) {
+    initialState = haversineMeters(device.latitude, device.longitude, lat, lng) <= radius ? 'inside' : 'outside';
+  }
+  db.prepare(`
+    INSERT INTO safe_zones (id, device_id, name, latitude, longitude, radius_meters, is_active, last_state, created_at_ms, updated_at_ms)
+    VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+  `).run(id, deviceId, name, lat, lng, radius, initialState, nowMs, nowMs);
+
+  const row = db.prepare('SELECT * FROM safe_zones WHERE id = ?').get(id);
+  return reply.code(201).send(buildSafeZoneDto(row));
+});
+
+fastify.patch('/api/v1/devices/:id/safe-zones/:zoneId', async (request, reply) => {
+  const parent = requireParent(request, reply);
+  if (!parent) return;
+  const deviceId = String(request.params.id || '');
+  const zoneId = String(request.params.zoneId || '');
+  const device = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, parent.sub);
+  if (!device) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
+
+  const existing = db.prepare('SELECT * FROM safe_zones WHERE id = ? AND device_id = ?').get(zoneId, deviceId);
+  if (!existing) return reply.code(404).send({ error: 'not_found', message: 'Safe zone not found.' });
+
+  const body = request.body || {};
+  const nextName = body.name != null ? String(body.name).trim().slice(0, 60) || existing.name : existing.name;
+  const nextRadius = body.radiusMeters != null
+    ? Math.max(50, Math.min(10_000, Math.round(Number(body.radiusMeters))))
+    : existing.radius_meters;
+  const nextActive = body.isActive != null ? (body.isActive ? 1 : 0) : existing.is_active;
+
+  db.prepare(`
+    UPDATE safe_zones
+    SET name = ?, radius_meters = ?, is_active = ?, updated_at_ms = ?
+    WHERE id = ? AND device_id = ?
+  `).run(nextName, nextRadius, nextActive, Date.now(), zoneId, deviceId);
+
+  const row = db.prepare('SELECT * FROM safe_zones WHERE id = ?').get(zoneId);
+  return reply.send(buildSafeZoneDto(row));
+});
+
+fastify.delete('/api/v1/devices/:id/safe-zones/:zoneId', async (request, reply) => {
+  const parent = requireParent(request, reply);
+  if (!parent) return;
+  const deviceId = String(request.params.id || '');
+  const zoneId = String(request.params.zoneId || '');
+  const device = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, parent.sub);
+  if (!device) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
+
+  const info = db.prepare('DELETE FROM safe_zones WHERE id = ? AND device_id = ?').run(zoneId, deviceId);
+  if (info.changes === 0) return reply.code(404).send({ error: 'not_found', message: 'Safe zone not found.' });
+  return reply.code(204).send();
 });
 
 // ---------------------------------------------------------------------------
@@ -626,6 +813,8 @@ fastify.post('/api/v1/child/location', async (request, reply) => {
     recordedAtMs,
   });
 
+  evaluateSafeZones(child.deviceId, child.parentId, lat, lng, recordedAtMs);
+
   return reply.send({ ok: true });
 });
 
@@ -827,6 +1016,7 @@ fastify.get('/ws/signal', { websocket: true }, (socket, req) => {
         'audio.level',
         'stream.ended',
         'location.update',
+        'location.status',
         'device.status',
         'notification.new',
       ]);
@@ -876,7 +1066,7 @@ setInterval(() => {
 
 fastify.listen({ port: config.port, host: config.host })
   .then(() => {
-    fastify.log.info(`Nirapod Family Lite VPS listening on http://${config.host}:${config.port} (domain: ${config.publicDomain})`);
+    fastify.log.info(`Astha VPS listening on http://${config.host}:${config.port} (domain: ${config.publicDomain})`);
   })
   .catch((err) => {
     fastify.log.error(err);

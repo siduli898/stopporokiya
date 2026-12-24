@@ -1,8 +1,11 @@
 package com.example.child.webrtc
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.projection.MediaProjection
+import androidx.core.content.ContextCompat
 import com.example.child.data.IceServerDto
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
@@ -28,7 +31,7 @@ import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 
 /**
- * On-demand WebRTC publisher for Nirapod Child.
+ * On-demand WebRTC publisher for Astha Child.
  * Streams Screen, Front/Rear Camera, or Mono Audio only while requested by the Parent.
  */
 class WebRtcSenderManager(
@@ -66,6 +69,7 @@ class WebRtcSenderManager(
         offerSdp: String,
         iceServers: List<IceServerDto>,
         mediaProjectionData: Intent?,
+        includeAudio: Boolean = true,
         onAnswerCreated: (String) -> Unit,
         onIceCandidate: (sdpMid: String, sdpMLineIndex: Int, candidate: String) -> Unit,
         onEnded: (String) -> Unit,
@@ -122,12 +126,27 @@ class WebRtcSenderManager(
         }
         peerConnection = pc
 
-        // Audio track (always included for low-bitrate Opus mono listen)
-        val aSource = factory.createAudioSource(MediaConstraints())
-        val aTrack = factory.createAudioTrack("nirapod_audio", aSource)
-        audioSource = aSource
-        audioTrack = aTrack
-        pc.addTrack(aTrack, listOf("nirapod_stream"))
+        val hasMicPermission = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (mode == "audio" && (!includeAudio || !hasMicPermission)) {
+            notifyEnded("Microphone permission is not granted on the child device.")
+            stop()
+            return
+        }
+
+        // Attach audio only when explicitly allowed by foreground service & runtime permission
+        if (includeAudio && hasMicPermission) {
+            runCatching {
+                val aSource = factory.createAudioSource(MediaConstraints())
+                val aTrack = factory.createAudioTrack("astha_audio", aSource)
+                audioSource = aSource
+                audioTrack = aTrack
+                pc.addTrack(aTrack, listOf("astha_stream"))
+            }
+        }
 
         // Optional video track for Screen or Camera mode
         val isEco = quality.startsWith("eco")
@@ -201,16 +220,16 @@ class WebRtcSenderManager(
         height: Int,
         fps: Int,
     ) {
-        val helper = SurfaceTextureHelper.create("NirapodCaptureThread", eglBase.eglBaseContext)
+        val helper = SurfaceTextureHelper.create("AsthaCaptureThread", eglBase.eglBaseContext)
         val vSource = factory.createVideoSource(capturer.isScreencast)
         capturer.initialize(helper, appContext, vSource.capturerObserver)
         capturer.startCapture(width, height, fps)
-        val vTrack = factory.createVideoTrack("nirapod_video", vSource)
+        val vTrack = factory.createVideoTrack("astha_video", vSource)
         surfaceHelper = helper
         videoCapturer = capturer
         videoSource = vSource
         videoTrack = vTrack
-        pc.addTrack(vTrack, listOf("nirapod_stream"))
+        pc.addTrack(vTrack, listOf("astha_stream"))
     }
 
     private fun createCameraCapturer(preferFront: Boolean): VideoCapturer? {

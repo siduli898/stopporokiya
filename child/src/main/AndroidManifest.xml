@@ -45,11 +45,19 @@
             </intent-filter>
         </activity>
 
-        <!-- Foreground protection service handling adaptive GPS, heartbeats, and on-demand WebRTC -->
+        <!-- Calm always-on background service: data sync & location ONLY (no camera/mic/screen flags) -->
         <service
             android:name=".service.ChildProtectionService"
             android:exported="false"
-            android:foregroundServiceType="dataSync|location|camera|microphone|mediaProjection" />
+            android:stopWithTask="false"
+            android:foregroundServiceType="dataSync|location" />
+
+        <!-- On-demand live check-in service: started strictly during active screen/camera/audio sessions -->
+        <service
+            android:name=".service.LiveSessionService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="camera|microphone|mediaProjection" />
 
         <!-- Live child notification tracking (requires user opt-in in Android settings) -->
         <service
@@ -79,12 +87,17 @@
             </intent-filter>
         </receiver>
 
-        <!-- Restart protection service after device reboot -->
+        <!-- Restart protection service after reboot, app update, or task removal -->
         <receiver
             android:name=".receiver.BootReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="com.example.child.ACTION_RESTART_PROTECTION" />
             </intent-filter>
         </receiver>
     </application>

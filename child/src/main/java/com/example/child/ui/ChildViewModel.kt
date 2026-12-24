@@ -5,7 +5,9 @@ import android.content.Intent
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.child.BuildConfig
 import com.example.child.ChildApplication
+import com.example.child.data.AppUpdateDto
 import com.example.child.data.ChildPairingState
 import com.example.child.data.ClaimPairingRequest
 import com.example.child.data.DEFAULT_VPS_URL
@@ -26,6 +28,14 @@ data class ChildUiFeedback(
     val isError: Boolean = false,
 )
 
+data class ChildUpdateState(
+    val isChecking: Boolean = false,
+    val info: AppUpdateDto? = null,
+    val showDialog: Boolean = false,
+    val message: String? = null,
+    val isError: Boolean = false,
+)
+
 class ChildViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as ChildApplication
 
@@ -40,6 +50,9 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _feedback = MutableStateFlow(ChildUiFeedback())
     val feedback: StateFlow<ChildUiFeedback> = _feedback.asStateFlow()
+
+    private val _updateState = MutableStateFlow(ChildUpdateState())
+    val updateState: StateFlow<ChildUpdateState> = _updateState.asStateFlow()
 
     private val _settingsUnlocked = MutableStateFlow(false)
     val settingsUnlocked: StateFlow<Boolean> = _settingsUnlocked.asStateFlow()
@@ -88,7 +101,7 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
                 _screen.value = "home"
                 claimPairing(pairingState.value.vpsUrl, digits, deviceName)
             } else {
-                _feedback.value = ChildUiFeedback(message = "Could not read Nirapod pairing QR.", isError = true)
+                _feedback.value = ChildUiFeedback(message = "Could not read Astha pairing QR.", isError = true)
                 _screen.value = "home"
             }
         }
@@ -235,6 +248,55 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
                 app.startService(intent)
             }
         }
+    }
+
+    fun checkForUpdates() {
+        viewModelScope.launch {
+            _updateState.value = _updateState.value.copy(isChecking = true, message = null, isError = false)
+            val url = pairingState.value.vpsUrl
+            runCatching {
+                val resp = app.apiFactory.service(url).checkAppUpdate(
+                    app = "child",
+                    versionCode = BuildConfig.VERSION_CODE,
+                )
+                val body = resp.body()
+                if (resp.isSuccessful && body != null) {
+                    _updateState.value = if (body.updateAvailable && !body.apkUrl.isNullOrBlank()) {
+                        ChildUpdateState(
+                            isChecking = false,
+                            info = body,
+                            showDialog = true,
+                            message = "Update ${body.latestVersionName} available.",
+                            isError = false,
+                        )
+                    } else {
+                        ChildUpdateState(
+                            isChecking = false,
+                            info = body,
+                            showDialog = false,
+                            message = "You're on the latest version (v${BuildConfig.VERSION_NAME}).",
+                            isError = false,
+                        )
+                    }
+                } else {
+                    _updateState.value = ChildUpdateState(
+                        isChecking = false,
+                        message = "Could not check for updates.",
+                        isError = true,
+                    )
+                }
+            }.onFailure {
+                _updateState.value = ChildUpdateState(
+                    isChecking = false,
+                    message = "Unable to reach server to check updates.",
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _updateState.value = _updateState.value.copy(showDialog = false)
     }
 
     fun unpairLocally() {

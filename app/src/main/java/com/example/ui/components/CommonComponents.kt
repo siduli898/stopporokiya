@@ -115,16 +115,25 @@ fun SoftSurfaceCard(
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
     shadowElevation: Dp = 2.dp,
-    borderColor: Color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
+    borderColor: Color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val glassBorder = BorderStroke(
+        width = 1.dp,
+        brush = Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.92f),
+                borderColor,
+            ),
+        ),
+    )
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
         color = containerColor,
-        border = BorderStroke(1.dp, borderColor),
+        border = glassBorder,
         shadowElevation = shadowElevation,
-        tonalElevation = 1.dp,
+        tonalElevation = 0.dp,
     ) {
         Column(
             modifier = Modifier.padding(18.dp),

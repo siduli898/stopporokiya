@@ -63,6 +63,23 @@ sealed class SignalEvent {
         val postedAtMs: Long,
     ) : SignalEvent()
     data class StreamEnded(val deviceId: String, val sessionId: String, val reason: String) : SignalEvent()
+    data class GeofenceAlert(
+        val zoneId: String,
+        val zoneName: String,
+        val deviceId: String,
+        val deviceName: String,
+        val transition: String,
+        val latitude: Double,
+        val longitude: Double,
+        val distanceMeters: Int,
+        val occurredAtMs: Long,
+    ) : SignalEvent()
+    data class LocationStatus(
+        val deviceId: String,
+        val status: String,
+        val message: String,
+        val occurredAtMs: Long,
+    ) : SignalEvent()
 }
 
 /** Lightweight OkHttp WebSocket client for VPS signaling, live GPS, and WebRTC negotiation. */
@@ -313,6 +330,27 @@ class SignalingClient(
                         deviceId = json.optString("deviceId"),
                         sessionId = json.optString("sessionId"),
                         reason = json.optString("reason", "Session ended by device"),
+                    ),
+                )
+                "geofence.alert" -> _events.tryEmit(
+                    SignalEvent.GeofenceAlert(
+                        zoneId = json.optString("zoneId"),
+                        zoneName = json.optString("zoneName", "Safe Zone"),
+                        deviceId = json.optString("deviceId"),
+                        deviceName = json.optString("deviceName", "Child Device"),
+                        transition = json.optString("transition", "exit"),
+                        latitude = json.optDouble("latitude", 0.0),
+                        longitude = json.optDouble("longitude", 0.0),
+                        distanceMeters = json.optInt("distanceMeters", 0),
+                        occurredAtMs = json.optLong("occurredAtMs", System.currentTimeMillis()),
+                    ),
+                )
+                "location.status" -> _events.tryEmit(
+                    SignalEvent.LocationStatus(
+                        deviceId = json.optString("deviceId"),
+                        status = json.optString("status", "unknown"),
+                        message = json.optString("message"),
+                        occurredAtMs = json.optLong("occurredAtMs", System.currentTimeMillis()),
                     ),
                 )
             }

@@ -249,7 +249,7 @@ fun PairingSheet(
                                         onClick = {
                                             haptics.confirm()
                                             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                            clipboard.setPrimaryClip(ClipData.newPlainText("Nirapod Pairing Code", code.code))
+                                            clipboard.setPrimaryClip(ClipData.newPlainText("Astha Pairing Code", code.code))
                                             onCopied("Pairing code copied.")
                                         },
                                         modifier = Modifier
@@ -269,7 +269,7 @@ fun PairingSheet(
                                                 type = "text/plain"
                                                 putExtra(
                                                     Intent.EXTRA_TEXT,
-                                                    "Nirapod Family Lite pairing code: ${code.code}",
+                                                    "Astha pairing code: ${code.code}",
                                                 )
                                             }
                                             context.startActivity(Intent.createChooser(share, "Share Pairing Code"))

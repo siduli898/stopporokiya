@@ -404,10 +404,10 @@ private fun saveRendererSnapshot(
         { copyResult ->
             if (copyResult == PixelCopy.SUCCESS) {
                 val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, "nirapod_${System.currentTimeMillis()}.jpg")
+                    put(MediaStore.Images.Media.DISPLAY_NAME, "astha_${System.currentTimeMillis()}.jpg")
                     put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/NirapodFamily")
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AsthaFamily")
                     }
                 }
                 val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
@@ -418,7 +418,7 @@ private fun saveRendererSnapshot(
                         } == true
                     }.getOrDefault(false)
                 } ?: false
-                onFeedback(if (saved) "Snapshot saved to Pictures/NirapodFamily." else "Could not save snapshot.")
+                onFeedback(if (saved) "Snapshot saved to Pictures/AsthaFamily." else "Could not save snapshot.")
             } else {
                 onFeedback("Snapshot capture failed. Try again.")
             }

@@ -24,84 +24,84 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.example.child.R
 
-// Harmonized Elevated Forest Sage palette (matches Parent app)
-val SagePrimary = Color(0xFF32604D)
-val SagePrimaryContainer = Color(0xFFD9EAE2)
-val SageOnPrimaryContainer = Color(0xFF143024)
-val AlabasterBg = Color(0xFFF6F7F2)
-val PineInk = Color(0xFF19221D)
-val SurfaceLow = Color(0xFFF1F3EC)
-val SurfaceMid = Color(0xFFE9EDE4)
-val SurfaceHigh = Color(0xFFDFE5D9)
-val SurfaceHighest = Color(0xFFD5DDD0)
-val MutedMoss = Color(0xFF526158)
-val StoneBorder = Color(0xFFD2DACF)
-val OchreAccent = Color(0xFF9E6B2E)
-val OchreContainer = Color(0xFFF5E9D4)
-val TerracottaError = Color(0xFFA8463B)
-val TerracottaContainer = Color(0xFFF8E5E2)
-val OnlineGreen = Color(0xFF2A7B56)
+// Harmonized Soft Ceramic Light + Muted Slate Blue Glass (matches Astha Parent)
+val SagePrimary = Color(0xFF3D5A73)
+val SagePrimaryContainer = Color(0xFFE3EBF3)
+val SageOnPrimaryContainer = Color(0xFF192B3D)
+val AlabasterBg = Color(0xFFF3F5F8)
+val PineInk = Color(0xFF1B2733)
+val SurfaceLow = Color(0xFFEFF2F6)
+val SurfaceMid = Color(0xFFE7ECF2)
+val SurfaceHigh = Color(0xFFDDE4EC)
+val SurfaceHighest = Color(0xFFD2DBE6)
+val MutedMoss = Color(0xFF586777)
+val StoneBorder = Color(0xFFD8E0E9)
+val OchreAccent = Color(0xFF9E6E32)
+val OchreContainer = Color(0xFFF7EFE1)
+val TerracottaError = Color(0xFFA94A4A)
+val TerracottaContainer = Color(0xFFF9EAEA)
+val OnlineGreen = Color(0xFF2F7D62)
 
 private val ChildLightColorScheme = lightColorScheme(
     primary = SagePrimary,
-    onPrimary = Color(0xFFFBFDFB),
+    onPrimary = Color(0xFFFCFDFF),
     primaryContainer = SagePrimaryContainer,
     onPrimaryContainer = SageOnPrimaryContainer,
-    secondary = Color(0xFF557063),
+    secondary = Color(0xFF5E7184),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE4ECE6),
-    onSecondaryContainer = Color(0xFF1E3027),
+    secondaryContainer = Color(0xFFEAEFF4),
+    onSecondaryContainer = Color(0xFF1F2D3B),
     tertiary = OchreAccent,
     onTertiary = Color.White,
     tertiaryContainer = OchreContainer,
-    onTertiaryContainer = Color(0xFF3B2407),
+    onTertiaryContainer = Color(0xFF3E2709),
     error = TerracottaError,
     onError = Color.White,
     errorContainer = TerracottaContainer,
-    onErrorContainer = Color(0xFF421511),
+    onErrorContainer = Color(0xFF471616),
     background = AlabasterBg,
     onBackground = PineInk,
-    surface = Color.White,
+    surface = Color(0xFAFFFFFF),
     onSurface = PineInk,
     surfaceVariant = SurfaceLow,
     onSurfaceVariant = MutedMoss,
-    surfaceContainerLowest = Color.White,
+    surfaceContainerLowest = Color(0xF5FFFFFF),
     surfaceContainerLow = SurfaceLow,
     surfaceContainer = SurfaceMid,
     surfaceContainerHigh = SurfaceHigh,
     surfaceContainerHighest = SurfaceHighest,
-    outline = Color(0xFF7D8C83),
+    outline = Color(0xFF8191A2),
     outlineVariant = StoneBorder,
 )
 
 private val ChildDarkColorScheme = darkColorScheme(
-    primary = Color(0xFF9AC9B2),
-    onPrimary = Color(0xFF0D281C),
-    primaryContainer = Color(0xFF224234),
+    primary = Color(0xFFA6C4DF),
+    onPrimary = Color(0xFF11283B),
+    primaryContainer = Color(0xFF233B50),
     onPrimaryContainer = SagePrimaryContainer,
-    secondary = Color(0xFF557063),
+    secondary = Color(0xFF5E7184),
     onSecondary = Color.White,
     tertiary = OchreContainer,
-    onTertiary = Color(0xFF3B2407),
+    onTertiary = Color(0xFF3E2709),
     tertiaryContainer = Color(0xFF423015),
     onTertiaryContainer = OchreContainer,
-    error = Color(0xFFE58C82),
-    onError = Color(0xFF421511),
-    errorContainer = Color(0xFF5A251F),
+    error = Color(0xFFE58C8C),
+    onError = Color(0xFF471616),
+    errorContainer = Color(0xFF5A2525),
     onErrorContainer = TerracottaContainer,
-    background = Color(0xFF101613),
+    background = Color(0xFF11161C),
     onBackground = AlabasterBg,
-    surface = Color(0xFF161F1B),
+    surface = Color(0xFF171E26),
     onSurface = AlabasterBg,
-    surfaceVariant = Color(0xFF1C2722),
-    onSurfaceVariant = Color(0xFFAAB8B0),
-    surfaceContainerLowest = Color(0xFF0C120F),
-    surfaceContainerLow = Color(0xFF161F1B),
-    surfaceContainer = Color(0xFF1C2722),
-    surfaceContainerHigh = Color(0xFF23302A),
-    surfaceContainerHighest = Color(0xFF2B3A33),
-    outline = Color(0xFF5E6F66),
-    outlineVariant = Color(0xFF2D3C34),
+    surfaceVariant = Color(0xFF1E2731),
+    onSurfaceVariant = Color(0xFFAAB8C7),
+    surfaceContainerLowest = Color(0xFF0E1318),
+    surfaceContainerLow = Color(0xFF171E26),
+    surfaceContainer = Color(0xFF1E2731),
+    surfaceContainerHigh = Color(0xFF25303C),
+    surfaceContainerHighest = Color(0xFF2E3B49),
+    outline = Color(0xFF607183),
+    outlineVariant = Color(0xFF2D3A47),
 )
 
 private val DisplayFont = FontFamily(
@@ -139,27 +139,30 @@ private val ChildShapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp),
 )
 
+/**
+ * Porcelain ceramic ambient backdrop with subtle pearl-blue and warm-ivory glass light washes.
+ */
 @Composable
 fun Modifier.ambientChildBackdrop(): Modifier {
     val base = MaterialTheme.colorScheme.background
-    val sageGlow = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
-    val sandGlow = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.32f)
+    val iceGlow = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.62f)
+    val warmGlow = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.42f)
     return this.drawBehind {
         drawRect(color = base)
-        val radiusTop = size.maxDimension * 0.72f
+        val radiusTop = size.maxDimension * 0.76f
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(sageGlow, Color.Transparent),
-                center = Offset(size.width * 0.1f, size.height * 0.04f),
+                colors = listOf(iceGlow, Color.Transparent),
+                center = Offset(size.width * 0.12f, size.height * 0.03f),
                 radius = radiusTop,
             ),
             radius = radiusTop,
-            center = Offset(size.width * 0.1f, size.height * 0.04f),
+            center = Offset(size.width * 0.12f, size.height * 0.03f),
         )
-        val radiusBottom = size.maxDimension * 0.62f
+        val radiusBottom = size.maxDimension * 0.66f
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(sandGlow, Color.Transparent),
+                colors = listOf(warmGlow, Color.Transparent),
                 center = Offset(size.width * 0.94f, size.height * 0.9f),
                 radius = radiusBottom,
             ),

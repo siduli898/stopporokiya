@@ -9,6 +9,7 @@ import retrofit2.converter.moshi.MoshiConverterFactory
 import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.POST
+import retrofit2.http.Query
 import java.util.concurrent.TimeUnit
 
 @JsonClass(generateAdapter = true)
@@ -85,6 +86,18 @@ data class IceServerDto(
 @JsonClass(generateAdapter = true)
 data class IceServersResponse(val iceServers: List<IceServerDto> = emptyList())
 
+@JsonClass(generateAdapter = true)
+data class AppUpdateDto(
+    val app: String = "child",
+    val updateAvailable: Boolean = false,
+    val latestVersionCode: Int = 1,
+    val latestVersionName: String = "",
+    val mandatory: Boolean = false,
+    val releaseNotes: String = "",
+    val apkUrl: String? = null,
+    val sha256: String? = null,
+)
+
 interface ChildApiService {
     @GET("health")
     suspend fun health(): Response<HealthDto>
@@ -112,6 +125,12 @@ interface ChildApiService {
 
     @GET("api/v1/rtc/ice-servers")
     suspend fun getIceServers(): Response<IceServersResponse>
+
+    @GET("api/v1/app/update")
+    suspend fun checkAppUpdate(
+        @Query("app") app: String = "child",
+        @Query("versionCode") versionCode: Int,
+    ): Response<AppUpdateDto>
 }
 
 class ChildApiFactory(

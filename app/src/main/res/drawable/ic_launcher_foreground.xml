@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/nirapod_launcher_mark"
+        android:drawable="@drawable/astha_parent_mark"
         android:gravity="center" />
 </layer-list>

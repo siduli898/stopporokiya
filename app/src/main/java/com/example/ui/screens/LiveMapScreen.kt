@@ -3,7 +3,6 @@ package com.example.ui.screens
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,24 +15,39 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AddLocationAlt
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -53,6 +67,7 @@ import com.example.data.model.AppSettings
 import com.example.data.model.ChildDevice
 import com.example.data.model.LocationIntervalPreset
 import com.example.data.model.LocationPoint
+import com.example.data.model.SafeZone
 import com.example.ui.components.DeviceQuickPickerSheet
 import com.example.ui.components.DeviceSwitcherPill
 import com.example.ui.components.SoftSurfaceCard
@@ -65,28 +80,41 @@ import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polygon
 import org.osmdroid.views.overlay.Polyline
+import kotlin.math.roundToInt
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LiveMapScreen(
     device: ChildDevice?,
     devices: List<ChildDevice>,
     onSelectDevice: (String) -> Unit,
     locationHistory: List<LocationPoint>,
+    safeZones: List<SafeZone>,
+    locationPingStatus: String?,
     historyRange: String,
     settings: AppSettings,
     onHistoryRangeChange: (String) -> Unit,
     onPingNow: (String) -> Unit,
     onSelectInterval: (String, LocationIntervalPreset) -> Unit,
+    onCreateSafeZone: (deviceId: String, name: String, lat: Double, lng: Double, radiusMeters: Int) -> Unit,
+    onToggleSafeZone: (deviceId: String, zoneId: String, isActive: Boolean) -> Unit,
+    onDeleteSafeZone: (deviceId: String, zoneId: String) -> Unit,
     onOpenPairing: () -> Unit,
     onShowMessage: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val haptics = rememberNirapodHaptics()
     var showDevicePicker by remember { mutableStateOf(false) }
+    var showSafeZonesSheet by remember { mutableStateOf(false) }
+    var showAddZoneDialog by remember { mutableStateOf(false) }
 
     val primaryArgb = MaterialTheme.colorScheme.primary.toArgb()
-    val accuracyFillArgb = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f).toArgb()
-    val accuracyStrokeArgb = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f).toArgb()
+    val accuracyFillArgb = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f).toArgb()
+    val accuracyStrokeArgb = MaterialTheme.colorScheme.primary.copy(alpha = 0.50f).toArgb()
+    val safeZoneFillArgb = MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f).toArgb()
+    val safeZoneStrokeArgb = MaterialTheme.colorScheme.secondary.copy(alpha = 0.72f).toArgb()
+    val alertZoneFillArgb = MaterialTheme.colorScheme.error.copy(alpha = 0.14f).toArgb()
+    val alertZoneStrokeArgb = MaterialTheme.colorScheme.error.copy(alpha = 0.72f).toArgb()
 
     Box(
         modifier = Modifier
@@ -119,7 +147,7 @@ fun LiveMapScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "Pair a child device to view its live location, accuracy circle, and route history.",
+                            text = "Pair a child device to view its live location, safe zones, and route history.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -183,7 +211,7 @@ fun LiveMapScreen(
                 }
             }
 
-            // Trail range chips
+            // Trail range & Safe Zones chips
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -214,9 +242,33 @@ fun LiveMapScreen(
                     ),
                     modifier = Modifier.testTag("map_range_24h"),
                 )
+                Spacer(Modifier.weight(1f))
+                FilterChip(
+                    selected = safeZones.any { it.isActive },
+                    onClick = {
+                        haptics.tap()
+                        showSafeZonesSheet = true
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Shield,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    label = {
+                        val activeCount = safeZones.count { it.isActive }
+                        Text(if (activeCount > 0) "Zones ($activeCount)" else "Safe Zones")
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    ),
+                    modifier = Modifier.testTag("map_safe_zones_chip"),
+                )
             }
 
-            // Map Container with crisp hairline rim & depth
+            // Map Container with crisp ceramic hairline rim
             Surface(
                 shape = MaterialTheme.shapes.large,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -279,6 +331,22 @@ fun LiveMapScreen(
                                 map.overlays.clear()
                                 val currentPoint = GeoPoint(lat!!, lng!!)
 
+                                // Draw active Safe Zones behind track/pin
+                                safeZones.filter { it.isActive }.forEach { zone ->
+                                    val isOutside = zone.lastState == "outside"
+                                    val zoneCircle = Polygon(map).apply {
+                                        points = Polygon.pointsAsCircle(
+                                            GeoPoint(zone.latitude, zone.longitude),
+                                            zone.radiusMeters.toDouble(),
+                                        )
+                                        fillPaint.color = if (isOutside) alertZoneFillArgb else safeZoneFillArgb
+                                        outlinePaint.color = if (isOutside) alertZoneStrokeArgb else safeZoneStrokeArgb
+                                        outlinePaint.strokeWidth = 3f
+                                        title = zone.name
+                                    }
+                                    map.overlays.add(zoneCircle)
+                                }
+
                                 if (locationHistory.size >= 2) {
                                     val line = Polyline(map).apply {
                                         setPoints(locationHistory.map { GeoPoint(it.latitude, it.longitude) })
@@ -332,7 +400,16 @@ fun LiveMapScreen(
                         style = MaterialTheme.typography.bodySmall.merge(TabularNumericStyle),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(6.dp))
+                }
+
+                if (!locationPingStatus.isNullOrBlank()) {
+                    Text(
+                        text = locationPingStatus,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.height(8.dp))
                 }
 
                 Row(
@@ -406,6 +483,186 @@ fun LiveMapScreen(
                 }
             }
         }
+    }
+
+    if (showSafeZonesSheet && device != null) {
+        ModalBottomSheet(
+            onDismissRequest = { showSafeZonesSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column {
+                        Text(
+                            text = stringResource(R.string.safe_zones_title),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Get alerted if ${device.name} leaves or enters a zone.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            if (device.latitude == null || device.longitude == null) {
+                                onShowMessage("Wait for a GPS location before adding a safe zone.")
+                            } else {
+                                showAddZoneDialog = true
+                            }
+                        },
+                        modifier = Modifier.testTag("add_safe_zone_button"),
+                    ) {
+                        Icon(Icons.Outlined.AddLocationAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add")
+                    }
+                }
+
+                if (safeZones.isEmpty()) {
+                    Text(
+                        text = "No safe zones yet. Tap Add to mark ${device.name}'s current location as Home or School.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 16.dp),
+                    )
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        items(safeZones, key = { it.id }) { zone ->
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = zone.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        val statusLabel = when (zone.lastState) {
+                                            "inside" -> "Inside"
+                                            "outside" -> "Outside"
+                                            else -> "Monitoring"
+                                        }
+                                        Text(
+                                            text = "${zone.radiusMeters} m radius • $statusLabel",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (zone.lastState == "outside") {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        )
+                                    }
+                                    Switch(
+                                        checked = zone.isActive,
+                                        onCheckedChange = {
+                                            haptics.tick()
+                                            onToggleSafeZone(device.id, zone.id, it)
+                                        },
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            haptics.reject()
+                                            onDeleteSafeZone(device.id, zone.id)
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.DeleteOutline,
+                                            contentDescription = "Delete safe zone",
+                                            tint = MaterialTheme.colorScheme.error,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (showAddZoneDialog && device != null && device.latitude != null && device.longitude != null) {
+        var zoneName by remember { mutableStateOf("Home") }
+        var radiusSlider by remember { mutableFloatStateOf(250f) }
+
+        AlertDialog(
+            onDismissRequest = { showAddZoneDialog = false },
+            title = { Text(stringResource(R.string.action_add_safe_zone)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Centered on ${device.name}'s latest pin.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = zoneName,
+                        onValueChange = { zoneName = it },
+                        label = { Text("Zone Name (e.g., Home, School)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("safe_zone_name_input"),
+                        shape = MaterialTheme.shapes.medium,
+                    )
+                    Text(
+                        text = "Radius: ${radiusSlider.roundToInt()} m",
+                        style = MaterialTheme.typography.labelMedium.merge(TabularNumericStyle),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Slider(
+                        value = radiusSlider,
+                        onValueChange = { radiusSlider = it },
+                        valueRange = 100f..2000f,
+                        steps = 18,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        haptics.confirm()
+                        onCreateSafeZone(
+                            device.id,
+                            zoneName.trim(),
+                            device.latitude,
+                            device.longitude,
+                            radiusSlider.roundToInt(),
+                        )
+                        showAddZoneDialog = false
+                    },
+                    enabled = zoneName.isNotBlank(),
+                ) {
+                    Text("Save Zone")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddZoneDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 
     DeviceQuickPickerSheet(

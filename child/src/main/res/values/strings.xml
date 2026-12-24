@@ -1,9 +1,14 @@
 <resources>
-    <string name="app_name">Nirapod Child</string>
-    <string name="device_admin_label">Nirapod Anti-Uninstall Guard</string>
-    <string name="device_admin_desc">Helps prevent unauthorized removal of Nirapod Child without your parent PIN.</string>
-    <string name="notification_listener_label">Nirapod Notification Tracker</string>
-    <string name="notification_channel_name">Family Protection Status</string>
-    <string name="notification_active_title">Nirapod Child is active</string>
-    <string name="notification_active_body">Connected securely to your family account.</string>
+    <string name="app_name">Astha Child</string>
+    <string name="device_admin_label">Astha Anti-Uninstall Guard</string>
+    <string name="device_admin_desc">Helps prevent unauthorized removal of Astha Child without your parent PIN.</string>
+    <string name="notification_listener_label">Astha Notification Tracker</string>
+    <string name="notification_channel_name">Family Status</string>
+    <string name="notification_active_title">Astha Child</string>
+    <string name="notification_active_body">Connected to your family account</string>
+    <string name="live_channel_name">Active Family Check-In</string>
+    <string name="live_session_title">Family check-in active</string>
+    <string name="live_session_screen">Screen sharing is active</string>
+    <string name="live_session_camera">Camera sharing is active</string>
+    <string name="live_session_audio">Audio sharing is active</string>
 </resources>

@@ -146,3 +146,27 @@ data class IceServerConfig(
     val username: String? = null,
     val credential: String? = null,
 )
+
+data class SafeZone(
+    val id: String,
+    val deviceId: String,
+    val name: String,
+    val latitude: Double,
+    val longitude: Double,
+    val radiusMeters: Int,
+    val isActive: Boolean,
+    val lastState: String?,
+    val createdAtMs: Long,
+    val updatedAtMs: Long,
+)
+
+data class AppUpdateInfo(
+    val app: String,
+    val updateAvailable: Boolean,
+    val latestVersionCode: Int,
+    val latestVersionName: String,
+    val mandatory: Boolean,
+    val releaseNotes: String,
+    val apkUrl: String?,
+    val sha256: String?,
+)

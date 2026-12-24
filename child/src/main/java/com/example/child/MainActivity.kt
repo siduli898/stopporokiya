@@ -65,6 +65,7 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
     val pairing by viewModel.pairingState.collectAsStateWithLifecycle()
     val isConnected by viewModel.isWsConnected.collectAsStateWithLifecycle()
     val feedback by viewModel.feedback.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val screen by viewModel.screen.collectAsStateWithLifecycle()
     val unlocked by viewModel.settingsUnlocked.collectAsStateWithLifecycle()
 
@@ -146,6 +147,7 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
             pairing = pairing,
             perms = perms,
             feedback = feedback,
+            updateState = updateState,
             onRequestLocation = {
                 if (!perms.locationGranted) {
                     camPermLauncher.launch(
@@ -187,6 +189,8 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
                 screenCapLauncher.launch(mpm.createScreenCaptureIntent())
             },
             onTestHealth = viewModel::testVpsHealth,
+            onCheckForUpdates = viewModel::checkForUpdates,
+            onDismissUpdateDialog = viewModel::dismissUpdateDialog,
             onUnpair = viewModel::unpairLocally,
             onLockBack = viewModel::lockAndGoHome,
         )

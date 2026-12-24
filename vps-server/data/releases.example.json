@@ -1,0 +1,18 @@
+{
+  "parent": {
+    "versionCode": 2,
+    "versionName": "1.1.0",
+    "mandatory": false,
+    "releaseNotes": "Astha ceramic glass redesign, Safe Zones geofence alerts, and improved location updates.",
+    "apkUrl": "https://141.229.76.79.nip.io/downloads/astha-parent-latest.apk",
+    "sha256": ""
+  },
+  "child": {
+    "versionCode": 2,
+    "versionName": "1.1.0",
+    "mandatory": false,
+    "releaseNotes": "Astha Child reliability upgrade: stays connected after closing from Recents, Fused Location support, and calm status notifications.",
+    "apkUrl": "https://141.229.76.79.nip.io/downloads/astha-child-latest.apk",
+    "sha256": ""
+  }
+}

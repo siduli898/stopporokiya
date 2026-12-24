@@ -1,5 +1,7 @@
 package com.example.child.ui
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -14,6 +16,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,6 +49,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Shield
@@ -74,14 +78,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.child.BuildConfig
+import com.example.child.R
 import com.example.child.data.ChildPairingState
 import com.example.child.ui.theme.OnlineGreen
 import com.example.child.ui.theme.TabularStyle
@@ -103,13 +114,19 @@ data class PermissionChecklistState(
 private fun ChildCard(
     content: @Composable () -> Unit,
 ) {
+    val rimBrush = Brush.verticalGradient(
+        colors = listOf(
+            Color.White.copy(alpha = 0.85f),
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+        ),
+    )
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)),
-        shadowElevation = 2.dp,
-        tonalElevation = 1.dp,
+        border = BorderStroke(1.dp, rimBrush),
+        shadowElevation = 3.dp,
+        tonalElevation = 0.dp,
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             content()
@@ -150,27 +167,28 @@ fun PairingScreen(
         ) {
             Spacer(Modifier.height(14.dp))
             Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.primary,
+                shape = RoundedCornerShape(22.dp),
+                color = Color.White,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 shadowElevation = 4.dp,
-                modifier = Modifier.size(66.dp),
+                modifier = Modifier.size(76.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Shield,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(34.dp),
-                    )
-                }
+                Image(
+                    painter = painterResource(id = R.drawable.astha_child_mark),
+                    contentDescription = "Astha Child logo",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(10.dp),
+                )
             }
             Text(
-                text = "Nirapod Child",
+                text = "Astha Child",
                 style = MaterialTheme.typography.headlineLarge,
                 color = MaterialTheme.colorScheme.onBackground,
             )
             Text(
-                text = "Pair this phone with your parent's Nirapod Family Lite app using a 6-digit code or QR scan.",
+                text = "Pair this phone with your parent's Astha Parent app using a 6-digit code or QR scan.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -277,7 +295,7 @@ fun PairingScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Leave default unless you host your own private Nirapod server.",
+                        text = "Leave default unless you host your own private Astha server.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -396,7 +414,7 @@ fun MinimalHomeScreen(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = pairing.deviceName.ifBlank { "Nirapod Child" },
+                text = pairing.deviceName.ifBlank { "Astha Child" },
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -710,6 +728,7 @@ fun ProtectedSettingsScreen(
     pairing: ChildPairingState,
     perms: PermissionChecklistState,
     feedback: ChildUiFeedback,
+    updateState: ChildUpdateState,
     onRequestLocation: () -> Unit,
     onRequestCameraMic: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
@@ -717,10 +736,13 @@ fun ProtectedSettingsScreen(
     onRequestBatteryOpt: () -> Unit,
     onRequestScreenCapture: () -> Unit,
     onTestHealth: (String) -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onDismissUpdateDialog: () -> Unit,
     onUnpair: () -> Unit,
     onLockBack: () -> Unit,
 ) {
     BackHandler { onLockBack() }
+    val context = LocalContext.current
     val haptics = rememberChildHaptics()
     var serverUrl by remember { mutableStateOf(pairing.vpsUrl) }
     var showUnpairDialog by remember { mutableStateOf(false) }
@@ -798,7 +820,7 @@ fun ProtectedSettingsScreen(
             ChecklistRow(
                 icon = Icons.Outlined.AdminPanelSettings,
                 title = "Anti-Uninstall Device Admin",
-                subtitle = "Helps guard Nirapod Child from unauthorized removal.",
+                subtitle = "Helps guard Astha Child from unauthorized removal.",
                 granted = perms.deviceAdminActive,
                 onClick = {
                     haptics.tap()
@@ -860,6 +882,70 @@ fun ProtectedSettingsScreen(
                 }
             }
 
+            ChildCard {
+                Text(
+                    text = "Keep Astha running reliably",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "On Xiaomi, Oppo, Vivo, Realme, or Samsung phones, set Battery to Unrestricted and allow Autostart so Astha stays connected even after closing recent apps.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            ChildCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.SystemUpdate,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "App Updates",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Astha Child v${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            haptics.tap()
+                            onCheckForUpdates()
+                        },
+                        enabled = !updateState.isChecking,
+                        modifier = Modifier.testTag("child_check_updates_button"),
+                        shape = MaterialTheme.shapes.medium,
+                    ) {
+                        if (updateState.isChecking) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text("Check")
+                        }
+                    }
+                }
+                if (updateState.message != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = updateState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (updateState.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -905,6 +991,49 @@ fun ProtectedSettingsScreen(
             dismissButton = {
                 TextButton(onClick = { showUnpairDialog = false }) {
                     Text("Cancel")
+                }
+            },
+        )
+    }
+
+    val info = updateState.info
+    if (updateState.showDialog && info != null && info.apkUrl != null) {
+        AlertDialog(
+            onDismissRequest = onDismissUpdateDialog,
+            title = { Text("Astha Child ${info.latestVersionName} available") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = info.releaseNotes.ifBlank { "A newer version of Astha Child is ready to download." },
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (!info.sha256.isNullOrBlank()) {
+                        Text(
+                            text = "SHA-256: ${info.sha256.take(16)}…",
+                            style = MaterialTheme.typography.labelSmall.merge(TabularStyle),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        haptics.confirm()
+                        onDismissUpdateDialog()
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.apkUrl)))
+                        }
+                    },
+                ) {
+                    Text("Download Update")
+                }
+            },
+            dismissButton = {
+                if (!info.mandatory) {
+                    TextButton(onClick = onDismissUpdateDialog) {
+                        Text("Later")
+                    }
                 }
             },
         )

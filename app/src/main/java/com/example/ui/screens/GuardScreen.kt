@@ -288,7 +288,7 @@ fun GuardScreen(
                                 text = if (device.pinConfigured) {
                                     "Configured • Updated ${Formatters.formatRelativeTime(device.pinUpdatedAt)}"
                                 } else {
-                                    "Set a 4–6 digit PIN required inside Nirapod Child."
+                                    "Set a 4–6 digit PIN required inside Astha Child."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -466,7 +466,7 @@ fun GuardScreen(
 
                     if (notifications.isEmpty()) {
                         Text(
-                            text = "No notifications tracked yet. Enable Live Notification Tracking inside the Nirapod Child app.",
+                            text = "No notifications tracked yet. Enable Live Notification Tracking inside the Astha Child app.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 6.dp),

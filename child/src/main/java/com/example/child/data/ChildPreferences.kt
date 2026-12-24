@@ -20,7 +20,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-const val DEFAULT_VPS_URL = "https://ivps72.allserverdns.com"
+const val DEFAULT_VPS_URL = "https://141.229.76.79.nip.io"
 
 data class ChildPairingState(
     val vpsUrl: String = DEFAULT_VPS_URL,

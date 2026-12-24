@@ -82,6 +82,36 @@ interface VpsApiService {
     suspend fun clearNotifications(
         @Path("id") deviceId: String,
     ): Response<Unit>
+
+    @GET("api/v1/devices/{id}/safe-zones")
+    suspend fun getSafeZones(
+        @Path("id") deviceId: String,
+    ): Response<List<SafeZoneDto>>
+
+    @POST("api/v1/devices/{id}/safe-zones")
+    suspend fun createSafeZone(
+        @Path("id") deviceId: String,
+        @Body request: CreateSafeZoneRequest,
+    ): Response<SafeZoneDto>
+
+    @PATCH("api/v1/devices/{id}/safe-zones/{zoneId}")
+    suspend fun updateSafeZone(
+        @Path("id") deviceId: String,
+        @Path("zoneId") zoneId: String,
+        @Body request: UpdateSafeZoneRequest,
+    ): Response<SafeZoneDto>
+
+    @DELETE("api/v1/devices/{id}/safe-zones/{zoneId}")
+    suspend fun deleteSafeZone(
+        @Path("id") deviceId: String,
+        @Path("zoneId") zoneId: String,
+    ): Response<Unit>
+
+    @GET("api/v1/app/update")
+    suspend fun checkAppUpdate(
+        @Query("app") app: String,
+        @Query("versionCode") versionCode: Int,
+    ): Response<AppUpdateResponse>
 }
 
 class VpsClientFactory(

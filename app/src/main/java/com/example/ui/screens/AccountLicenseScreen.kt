@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.BatterySaver
@@ -22,8 +24,10 @@ import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -46,9 +50,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.core.util.Formatters
 import com.example.data.model.AppSettings
@@ -63,6 +69,7 @@ import com.example.ui.components.rememberNirapodHaptics
 import com.example.ui.theme.TabularNumericStyle
 import com.example.ui.theme.ambientSageBackdrop
 import com.example.ui.viewmodel.LicenseUiState
+import com.example.ui.viewmodel.UpdateUiState
 
 @Composable
 fun AccountLicenseScreen(
@@ -70,9 +77,12 @@ fun AccountLicenseScreen(
     connectionState: ConnectionState,
     licenseInfo: LicenseInfo,
     licenseUiState: LicenseUiState,
+    updateState: UpdateUiState,
     settings: AppSettings,
     onRefreshLicense: () -> Unit,
     onActivateLicense: (String) -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onDismissUpdateDialog: () -> Unit,
     onUpdateQuality: (VideoQualityPreset) -> Unit,
     onUpdateAutoStop: (Int) -> Unit,
     onToggleNotifyBattery: (Boolean) -> Unit,
@@ -80,6 +90,7 @@ fun AccountLicenseScreen(
     onClearCache: () -> Unit,
     onSignOut: () -> Unit,
 ) {
+    val context = LocalContext.current
     val haptics = rememberNirapodHaptics()
     var keyInput by remember { mutableStateOf("") }
 
@@ -390,6 +401,60 @@ fun AccountLicenseScreen(
                 }
             }
 
+            // Self-Hosted App Updates Card
+            SoftSurfaceCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.SystemUpdate,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "App Updates",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Astha Parent v${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            haptics.tap()
+                            onCheckForUpdates()
+                        },
+                        enabled = !updateState.isChecking,
+                        modifier = Modifier.testTag("check_updates_button"),
+                        shape = MaterialTheme.shapes.medium,
+                    ) {
+                        if (updateState.isChecking) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Text(stringResource(R.string.action_check_updates))
+                        }
+                    }
+                }
+                if (updateState.feedbackMessage != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = updateState.feedbackMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (updateState.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+
             // Actions
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -436,5 +501,48 @@ fun AccountLicenseScreen(
 
             Spacer(Modifier.height(72.dp))
         }
+    }
+
+    val info = updateState.updateInfo
+    if (updateState.showDialog && info != null && info.apkUrl != null) {
+        AlertDialog(
+            onDismissRequest = onDismissUpdateDialog,
+            title = { Text("Astha Parent ${info.latestVersionName} available") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = info.releaseNotes.ifBlank { "A newer version of Astha Parent is ready to download." },
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (!info.sha256.isNullOrBlank()) {
+                        Text(
+                            text = "SHA-256: ${info.sha256.take(16)}…",
+                            style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        haptics.confirm()
+                        onDismissUpdateDialog()
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.apkUrl)))
+                        }
+                    },
+                ) {
+                    Text("Download Update")
+                }
+            },
+            dismissButton = {
+                if (!info.mandatory) {
+                    TextButton(onClick = onDismissUpdateDialog) {
+                        Text("Later")
+                    }
+                }
+            },
+        )
     }
 }

@@ -7,9 +7,11 @@ import android.media.AudioManager
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.NirapodApplication
 import com.example.data.model.ActivityEvent
 import com.example.data.model.AppSettings
+import com.example.data.model.AppUpdateInfo
 import com.example.data.model.AuthSession
 import com.example.data.model.ChildDevice
 import com.example.data.model.ChildNotification
@@ -20,6 +22,7 @@ import com.example.data.model.LicenseStatus
 import com.example.data.model.LocationIntervalPreset
 import com.example.data.model.LocationPoint
 import com.example.data.model.PairingCode
+import com.example.data.model.SafeZone
 import com.example.data.model.StreamMode
 import com.example.data.model.UiResult
 import com.example.data.model.VideoQualityPreset
@@ -42,7 +45,7 @@ import kotlinx.coroutines.launch
 import org.webrtc.SurfaceViewRenderer
 import java.util.UUID
 
-const val DEFAULT_VPS_URL = "https://ivps72.allserverdns.com"
+const val DEFAULT_VPS_URL = "https://141.229.76.79.nip.io"
 
 data class AuthFormState(
     val vpsUrl: String = DEFAULT_VPS_URL,
@@ -88,6 +91,14 @@ data class GuardUiState(
 data class LicenseUiState(
     val isRefreshing: Boolean = false,
     val isActivating: Boolean = false,
+    val feedbackMessage: String? = null,
+    val isError: Boolean = false,
+)
+
+data class UpdateUiState(
+    val isChecking: Boolean = false,
+    val updateInfo: AppUpdateInfo? = null,
+    val showDialog: Boolean = false,
     val feedbackMessage: String? = null,
     val isError: Boolean = false,
 )
@@ -199,6 +210,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _childNotifications = MutableStateFlow<List<ChildNotification>>(emptyList())
     val childNotifications: StateFlow<List<ChildNotification>> = _childNotifications.asStateFlow()
 
+    private val _safeZones = MutableStateFlow<List<SafeZone>>(emptyList())
+    val safeZones: StateFlow<List<SafeZone>> = _safeZones.asStateFlow()
+
+    private val _locationPingStatus = MutableStateFlow<String?>(null)
+    val locationPingStatus: StateFlow<String?> = _locationPingStatus.asStateFlow()
+
+    private val _updateState = MutableStateFlow(UpdateUiState())
+    val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+
     private val _snackbar = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val snackbar: SharedFlow<String> = _snackbar.asSharedFlow()
 
@@ -226,14 +246,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else if (list.isEmpty()) {
                     _selectedDeviceId.value = null
                     _childNotifications.value = emptyList()
+                    _safeZones.value = emptyList()
+                    _locationPingStatus.value = null
                 }
             }
         }
         viewModelScope.launch {
             _selectedDeviceId.collect { id ->
                 if (id != null) {
+                    _locationPingStatus.value = null
                     repository.refreshLocationHistory(id, _historyRange.value)
                     refreshNotifications(id)
+                    refreshSafeZones(id)
                 }
             }
         }
@@ -311,6 +335,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             _snackbar.tryEmit(event.reason)
                         }
                     }
+                    is SignalEvent.GeofenceAlert -> {
+                        val verb = if (event.transition == "exit") "left" else "entered"
+                        _snackbar.tryEmit("Safe Zone: ${event.deviceName} $verb ${event.zoneName}.")
+                        if (event.deviceId == _selectedDeviceId.value) {
+                            refreshSafeZones(event.deviceId)
+                        }
+                    }
+                    is SignalEvent.LocationStatus -> {
+                        if (event.deviceId == _selectedDeviceId.value) {
+                            _locationPingStatus.value = event.message.ifBlank { null }
+                            if (event.status != "ok" && event.message.isNotBlank()) {
+                                _snackbar.tryEmit(event.message)
+                            }
+                        }
+                    }
+                    is SignalEvent.LocationUpdate -> {
+                        if (event.deviceId == _selectedDeviceId.value) {
+                            _locationPingStatus.value = "Updated just now."
+                        }
+                    }
                     else -> Unit
                 }
             }
@@ -322,9 +366,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch {
                 repository.refreshLocationHistory(deviceId, _historyRange.value)
                 refreshNotifications(deviceId)
+                refreshSafeZones(deviceId)
             }
         } else {
             _selectedDeviceId.value = deviceId
+        }
+    }
+
+    fun refreshSafeZones(deviceId: String) {
+        viewModelScope.launch {
+            when (val res = repository.fetchSafeZones(deviceId)) {
+                is UiResult.Success -> _safeZones.value = res.data
+                is UiResult.Error -> _snackbar.tryEmit(res.message)
+            }
+        }
+    }
+
+    fun createSafeZone(deviceId: String, name: String, latitude: Double, longitude: Double, radiusMeters: Int) {
+        if (name.isBlank()) {
+            _snackbar.tryEmit("Enter a name for the safe zone.")
+            return
+        }
+        viewModelScope.launch {
+            when (val res = repository.createSafeZone(deviceId, name, latitude, longitude, radiusMeters)) {
+                is UiResult.Success -> {
+                    _safeZones.value = listOf(res.data) + _safeZones.value
+                    _snackbar.tryEmit("Safe zone \"${res.data.name}\" added.")
+                }
+                is UiResult.Error -> _snackbar.tryEmit(res.message)
+            }
+        }
+    }
+
+    fun toggleSafeZone(deviceId: String, zoneId: String, isActive: Boolean) {
+        viewModelScope.launch {
+            when (val res = repository.toggleSafeZone(deviceId, zoneId, isActive)) {
+                is UiResult.Success -> {
+                    _safeZones.value = _safeZones.value.map { if (it.id == zoneId) res.data else it }
+                }
+                is UiResult.Error -> _snackbar.tryEmit(res.message)
+            }
+        }
+    }
+
+    fun deleteSafeZone(deviceId: String, zoneId: String) {
+        viewModelScope.launch {
+            when (val res = repository.deleteSafeZone(deviceId, zoneId)) {
+                is UiResult.Success -> {
+                    _safeZones.value = _safeZones.value.filterNot { it.id == zoneId }
+                    _snackbar.tryEmit("Safe zone removed.")
+                }
+                is UiResult.Error -> _snackbar.tryEmit(res.message)
+            }
         }
     }
 
@@ -658,6 +751,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun pingLocation(deviceId: String) {
         val sent = repository.signaling.pingLocation(deviceId)
+        _locationPingStatus.value = if (sent) "Requesting live GPS fix…" else "Offline. Reconnect to ping."
         _snackbar.tryEmit(
             if (sent) "Live location requested." else "You're offline. Reconnect to request live location.",
         )
@@ -822,6 +916,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleNotifyGuardChange(enabled: Boolean) {
         viewModelScope.launch { repository.updateSettings { it.copy(notifyGuardChange = enabled) } }
+    }
+
+    fun checkForUpdates() {
+        viewModelScope.launch {
+            _updateState.value = _updateState.value.copy(isChecking = true, feedbackMessage = null, isError = false)
+            when (val res = repository.checkAppUpdate(BuildConfig.VERSION_CODE)) {
+                is UiResult.Success -> {
+                    val info = res.data
+                    _updateState.value = if (info.updateAvailable) {
+                        UpdateUiState(
+                            isChecking = false,
+                            updateInfo = info,
+                            showDialog = true,
+                            feedbackMessage = "Update ${info.latestVersionName} available.",
+                            isError = false,
+                        )
+                    } else {
+                        UpdateUiState(
+                            isChecking = false,
+                            updateInfo = info,
+                            showDialog = false,
+                            feedbackMessage = "You're on the latest version (v${BuildConfig.VERSION_NAME}).",
+                            isError = false,
+                        )
+                    }
+                }
+                is UiResult.Error -> {
+                    _updateState.value = UpdateUiState(
+                        isChecking = false,
+                        feedbackMessage = res.message,
+                        isError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _updateState.value = _updateState.value.copy(showDialog = false)
     }
 
     fun clearLocalCache() {

@@ -144,3 +144,44 @@ data class SimpleErrorResponse(
     val error: String? = null,
     val message: String? = null,
 )
+
+@JsonClass(generateAdapter = true)
+data class SafeZoneDto(
+    val id: String,
+    val deviceId: String,
+    val name: String,
+    val latitude: Double,
+    val longitude: Double,
+    val radiusMeters: Int,
+    val isActive: Boolean = true,
+    val lastState: String? = null,
+    val createdAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L,
+)
+
+@JsonClass(generateAdapter = true)
+data class CreateSafeZoneRequest(
+    val name: String,
+    val latitude: Double,
+    val longitude: Double,
+    val radiusMeters: Int,
+)
+
+@JsonClass(generateAdapter = true)
+data class UpdateSafeZoneRequest(
+    val name: String? = null,
+    val radiusMeters: Int? = null,
+    val isActive: Boolean? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class AppUpdateResponse(
+    val app: String = "parent",
+    val updateAvailable: Boolean = false,
+    val latestVersionCode: Int = 1,
+    val latestVersionName: String = "",
+    val mandatory: Boolean = false,
+    val releaseNotes: String = "",
+    val apkUrl: String? = null,
+    val sha256: String? = null,
+)

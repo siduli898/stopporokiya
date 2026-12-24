@@ -1,6 +1,6 @@
 # Nirapod Family Lite — AI Agent Handoff & Engineering Report
 
-> **Last Updated:** 2026-12-20  
+> **Last Updated:** 2026-12-23  
 > **Purpose:** Concise, accurate reference documenting **what** exists, **where** it lives, **why** decisions were made, and **how** features and fixes were implemented—so future AI agents can extend, debug, or deploy this project safely without redoing discovery or breaking invariants.
 
 ---
@@ -15,9 +15,9 @@
 | **Child Companion** | `:child` (`/child`) | `com.aistudio.nirapodchild.mzvqkr` | `com.example.child` (`MainActivity`) | Minimalist paired device app with PIN-locked settings, Device Admin anti-uninstall guard, live notification forwarding, GPS reporting, WebRTC sender |
 | **Backend Server** | `/vps-server` | Node.js Fastify 5 + SQLite WAL + coturn | `src/server.js` | Auth/JWT refresh, device pairing, 3-day trial & license keys, WebSocket signaling (`/ws/signal`), HMAC TURN credentials, location & notification retention |
 
-- **Default Backend Hostname:** `https://ivps72.allserverdns.com` (public hostname only; **no credentials are stored in this repository**).
+- **Default Backend Hostname:** `https://141.229.76.79.nip.io` (public hostname only; **no credentials are stored in this repository**).
 - **Android SDK Levels:** `minSdk = 24` (Android 7.0+), `targetSdk = 37`, `compileSdk = 37`.
-- **Visual Theme:** Soft Forest Sage & Neutral Light Material 3, local bundled fonts (`Plus Jakarta Sans` & `DM Sans`), adaptive `NavigationBar`/`NavigationRail`, `enableEdgeToEdge()`, minimum `48.dp` touch targets.
+- **Visual Theme:** **Elevated Forest Sage** & warm alabaster layered depth Material 3 (harmonized across `:app` and `:child`), local bundled fonts (`Plus Jakarta Sans` & `DM Sans`), adaptive `NavigationBar`/`NavigationRail`, `enableEdgeToEdge()`, minimum `48.dp` touch targets.
 - **Platform Sync:** `metadata.json` and `settings.gradle.kts` (`rootProject.name`) both use `"Nirapod Family Lite"`.
 
 ---
@@ -46,10 +46,10 @@
 │           │   ├── repository/  # NirapodRepository.kt
 │           │   └── webrtc/      # WebRtcSessionManager.kt (receive-only + getStats audio level)
 │           └── ui/
-│               ├── components/  # CommonComponents.kt
+│               ├── components/  # CommonComponents.kt, ElevatedWidgets.kt (arc gauges, picker, PIN pad)
 │               ├── screens/     # AuthOnboardingScreen, HomeDashboardScreen, PairingSheet,
 │               │                # LiveSessionScreen, LiveMapScreen, GuardScreen, AccountLicenseScreen
-│               ├── theme/       # Color.kt, Type.kt, Shapes.kt, Theme.kt
+│               ├── theme/       # Color.kt, Type.kt, Shapes.kt, Theme.kt (ambientSageBackdrop)
 │               └── viewmodel/   # MainViewModel.kt
 ├── child/                       # Child Companion (:child) — standalone APK (build/export in Android Studio)
 │   └── src/main/
@@ -65,7 +65,7 @@
 │           ├── receiver/        # NirapodDeviceAdminReceiver.kt, BootReceiver.kt
 │           ├── service/         # ChildProtectionService.kt, ChildNotificationListener.kt
 │           ├── webrtc/          # WebRtcSenderManager.kt
-│           └── ui/              # ChildViewModel.kt, ChildScreens.kt, QrScannerView.kt, theme/
+│           └── ui/              # ChildViewModel.kt, ChildScreens.kt, ChildPinKeypad.kt, QrScannerView.kt, theme/
 └── vps-server/                  # Custom Ubuntu VPS Backend
     ├── package.json
     ├── .env.example             # Runtime secrets live ONLY in server .env (never commit)
@@ -167,11 +167,26 @@
 
 ---
 
+### E. Elevated Forest Sage UI & UX Upgrade (Parent & Child)
+- **Harmonized Theme & Depth:** Both modules now share the Forest Sage primary (`#32604D`), warm alabaster mist backdrop (`#F6F7F2`), complete 5-step light/dark `surfaceContainer*` tiers, `ambientSageBackdrop()` / `ambientChildBackdrop()` radial warmth, refined `Shapes`, and soft elevated hairline card rims.
+- **New UX Primitives & Interactions:**
+  - `BatteryArcGauge` & `SignalArcGauge` (`ElevatedWidgets.kt`) — spring-animated Compose `Canvas` radial gauges inside each Home device card with charging pulse and merged accessibility semantics.
+  - `DeviceSwitcherPill` & `DeviceQuickPickerSheet` — quick-switch bottom sheet across Home, Map, and Guard.
+  - `GuardPinKeypadSheet` / `AnimatedPinKeypad` (`ElevatedWidgets.kt`) and `ChildAnimatedPinKeypad` (`ChildPinKeypad.kt`) — custom `3×4` animated numeric keypads with spring dots and horizontal shake on wrong/mismatched PINs.
+  - Guard Notification Search & App Filter Chips (`GuardScreen.kt`) — reactive `derivedStateOf` search + scrollable `FilterChip` row with empty-filter recovery.
+  - Shimmer loading skeleton (`HomeLoadingSkeleton`), pulsing shield ring (`MinimalHomeScreen`), `AnimatedContent` state transitions, and consistent platform haptic helpers (`rememberNirapodHaptics()`, `rememberChildHaptics()`).
+
+### F. VPS Backend Deployment Hardening
+- Updated default VPS domain/IP across `vps-server/src/config.js`, `vps-server/.env.example`, `vps-server/README.md`, `vps-server/deploy/nginx-nirapod.conf`, `vps-server/deploy/setup-ubuntu.sh`, `MainViewModel.kt`, and `ChildPreferences.kt` to `141.229.76.79.nip.io` (`141.229.76.79`).
+- `setup-ubuntu.sh` now bootstraps an HTTP-only Nginx vhost for Let's Encrypt webroot challenges and stages TLS certs into `/etc/coturn/certs/` with a Certbot renewal deploy hook so `turnserver` can read them safely.
+
+---
+
 ## 6. Verification Status & Recommended Next Steps
 
-- **Last Verified Build:** `compile_applet` returned **`Build succeeded - the applet is compiled`** on 2026-12-19 (compiling both `:app` and `:child` with zero errors).
-- **Verified Cleanliness:** Grep across `app/src/main/java/com/example/ui`, `app/src/main/res/values`, `child/src/main/java/com/example/child/ui`, and `child/src/main/res/values` confirmed zero leftover user-facing `VPS`, `WebRTC`, `P2P`, `TLS`, `Opus`, `socket`, `bandwidth`, or `heartbeat` jargon (only `DEFAULT_VPS_URL` constant and one internal code comment remain).
+- **Last Verified Build:** `compile_applet` verified for both `:app` and `:child` on 2026-12-23; `vps-server` JS & deploy script syntax verified via `node --check` and `bash -n`.
+- **Verified Cleanliness:** Zero leftover user-facing developer/protocol jargon across Parent and Child UI strings.
 - **Good Next Steps for Future Agents:**
-  1. Deploy `/vps-server` on the Ubuntu server via `sudo bash deploy/setup-ubuntu.sh ivps72.allserverdns.com <ip>` (after rotating VPS/panel passwords) and generate an initial test license key with `npm run license:generate`.
+  1. Deploy `/vps-server` on the Ubuntu server via `sudo bash deploy/setup-ubuntu.sh 141.229.76.79.nip.io 141.229.76.79 <email>` (after rotating VPS/panel passwords) and generate an initial test license key with `npm run license:generate`.
   2. Export & sideload `:child` APK on a physical Android device to test real end-to-end WebRTC screen/camera/audio, `MediaProjection` single-use re-consent on Android 14+, Device Admin uninstall guard, and Notification Listener filtering.
   3. Consider adding Robolectric JVM unit tests for `Formatters`, `ChildViewModel.normalizeHttpsUrl`, `MainViewModel`'s `combine(_selectedDeviceId, _historyRange)` filter, and `formatIntervalLabel` if business logic grows.

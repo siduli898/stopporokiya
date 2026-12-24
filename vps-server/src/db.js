@@ -123,9 +123,41 @@ export function openDatabase(dbPath = config.databasePath) {
 
     CREATE INDEX IF NOT EXISTS idx_notifications_device_time
       ON child_notifications(device_id, posted_at_ms DESC);
+
+    CREATE TABLE IF NOT EXISTS safe_zones (
+      id TEXT PRIMARY KEY,
+      device_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      latitude REAL NOT NULL,
+      longitude REAL NOT NULL,
+      radius_meters INTEGER NOT NULL DEFAULT 250,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      last_state TEXT,
+      created_at_ms INTEGER NOT NULL,
+      updated_at_ms INTEGER NOT NULL,
+      FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_safe_zones_device
+      ON safe_zones(device_id);
   `);
 
   return db;
+}
+
+export function buildSafeZoneDto(row) {
+  return {
+    id: row.id,
+    deviceId: row.device_id,
+    name: row.name,
+    latitude: row.latitude,
+    longitude: row.longitude,
+    radiusMeters: row.radius_meters,
+    isActive: Boolean(row.is_active),
+    lastState: row.last_state || null,
+    createdAtMs: row.created_at_ms,
+    updatedAtMs: row.updated_at_ms,
+  };
 }
 
 export function buildLicenseDto(userRow, nowMs = Date.now()) {

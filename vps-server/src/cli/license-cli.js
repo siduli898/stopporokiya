@@ -36,7 +36,7 @@ if (command === 'generate') {
     VALUES (?, ?, ?, ?, ?, ?, 0, ?)
   `);
 
-  console.log(`\nGenerated ${count} Nirapod license key(s) — ${plan} (${days}d, up to ${devices} devices):\n`);
+  console.log(`\nGenerated ${count} Astha license key(s) — ${plan} (${days}d, up to ${devices} devices):\n`);
   const generated = [];
   const tx = db.transaction(() => {
     for (let i = 0; i < count; i += 1) {

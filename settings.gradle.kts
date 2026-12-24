@@ -22,7 +22,7 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Nirapod Family Lite"
+rootProject.name = "Astha"
 
 include(":app")
 include(":child")
