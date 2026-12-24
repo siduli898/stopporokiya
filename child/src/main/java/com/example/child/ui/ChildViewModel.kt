@@ -239,7 +239,7 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
             val url = pairingState.value.vpsUrl
             runCatching {
                 val resp = app.apiFactory.service(url).checkAppUpdate(
-                    app = "child",
+                    app = "bird",
                     versionCode = BuildConfig.VERSION_CODE,
                 )
                 val body = resp.body()

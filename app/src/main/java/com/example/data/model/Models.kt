@@ -129,8 +129,20 @@ data class AuthSession(
     val parentEmail: String,
     val parentName: String,
     val isAuthenticated: Boolean,
+    val emailVerified: Boolean = true,
+    val trialEligible: Boolean = true,
+    val sessionId: String = "",
     val lastPingMs: Long?,
     val lastSyncAtMs: Long,
+)
+
+data class ActiveSession(
+    val sessionId: String,
+    val deviceLabel: String,
+    val createdAtMs: Long,
+    val lastUsedAtMs: Long,
+    val expiresAtMs: Long,
+    val isCurrent: Boolean,
 )
 
 data class AppSettings(

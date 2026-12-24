@@ -6,21 +6,37 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
-import { openDatabase, buildDeviceDto, buildLicenseDto, buildSafeZoneDto } from './db.js';
 import {
+  buildDeviceDto,
+  buildLicenseDto,
+  buildSafeZoneDto,
+  isUserEntitled,
+  openDatabase,
+} from './db.js';
+import {
+  canonicalizeEmail,
+  constantTimeEqualHex,
   createTurnCredentials,
+  generateEmailOtpDigits,
   generateEmergencyUnlockCode,
   generateOpaqueToken,
   generatePairingCodeDigits,
   hashSecret,
+  isDisposableEmailDomain,
   sha256Hex,
   signJwt,
   verifyJwt,
   verifySecret,
 } from './security.js';
+import { isSmtpConfigured, sendOtpEmail } from './mailer.js';
 
 const db = openDatabase();
 const fastify = Fastify({ logger: true, trustProxy: true });
+
+const MAX_FAILED_LOGINS = 5;
+const LOGIN_LOCK_MS = 15 * 60_000;
+const MAX_OTP_ATTEMPTS = 5;
+const OTP_RESEND_COOLDOWN_MS = 60_000;
 
 await fastify.register(cors, {
   origin: (origin, cb) => {
@@ -40,19 +56,48 @@ await fastify.register(websocket, {
   options: { maxPayload: 128 * 1024 },
 });
 
-// In-memory WebSocket registries scoped strictly by parent user ID and device ID
-const parentSockets = new Map(); // userId -> Set<WebSocket>
-const childSockets = new Map();  // deviceId -> WebSocket
+// Standard HTTP security headers on every response
+fastify.addHook('onSend', async (_request, reply, payload) => {
+  reply.header('X-Content-Type-Options', 'nosniff');
+  reply.header('X-Frame-Options', 'DENY');
+  reply.header('Referrer-Policy', 'no-referrer');
+  reply.header('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
+  if (config.nodeEnv === 'production') {
+    reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  return payload;
+});
 
-function addParentSocket(userId, socket) {
+// In-memory WebSocket registries scoped strictly by parent user ID and device ID
+// parentSockets: userId -> Set<{ socket, sessionId }>
+const parentSockets = new Map();
+const childSockets = new Map(); // deviceId -> WebSocket
+
+function addParentSocket(userId, entry) {
   if (!parentSockets.has(userId)) parentSockets.set(userId, new Set());
-  parentSockets.get(userId).add(socket);
+  parentSockets.get(userId).add(entry);
 }
 
-function removeParentSocket(userId, socket) {
+function removeParentSocket(userId, entry) {
   const set = parentSockets.get(userId);
   if (!set) return;
-  set.delete(socket);
+  set.delete(entry);
+  if (set.size === 0) parentSockets.delete(userId);
+}
+
+function disconnectParentSockets(userId, { keepSessionId = null, onlySessionId = null } = {}) {
+  const set = parentSockets.get(userId);
+  if (!set) return;
+  for (const entry of [...set]) {
+    if (onlySessionId && entry.sessionId !== onlySessionId) continue;
+    if (keepSessionId && entry.sessionId === keepSessionId) continue;
+    try {
+      entry.socket.close(4001, 'Session revoked');
+    } catch {
+      // Ignore already-closed sockets
+    }
+    set.delete(entry);
+  }
   if (set.size === 0) parentSockets.delete(userId);
 }
 
@@ -61,9 +106,9 @@ function sendToParent(userId, payload) {
   if (!set) return false;
   const serialized = JSON.stringify(payload);
   let delivered = false;
-  for (const sock of set) {
-    if (sock.readyState === 1) {
-      sock.send(serialized);
+  for (const entry of set) {
+    if (entry.socket.readyState === 1) {
+      entry.socket.send(serialized);
       delivered = true;
     }
   }
@@ -77,24 +122,74 @@ function sendToChild(deviceId, payload) {
   return true;
 }
 
-function issueParentTokens(userRow) {
+function sanitizeDeviceLabel(raw) {
+  const cleaned = String(raw || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 64);
+  return cleaned || 'Astha Nest Device';
+}
+
+function computeDeviceClaimHash(rawFingerprint) {
+  const clean = String(rawFingerprint || '').trim();
+  if (clean.length < 16 || clean.length > 160) return null;
+  return sha256Hex(`device:${clean.toLowerCase()}`);
+}
+
+function hasExistingTrialClaim(canonicalEmail, deviceClaimHash) {
+  const emailClaim = db.prepare('SELECT 1 FROM trial_claims WHERE claim_hash = ?').get(sha256Hex(`email:${canonicalEmail}`));
+  if (emailClaim) return true;
+  if (deviceClaimHash) {
+    const deviceClaim = db.prepare('SELECT 1 FROM trial_claims WHERE claim_hash = ?').get(deviceClaimHash);
+    if (deviceClaim) return true;
+  }
+  return false;
+}
+
+function issueParentTokens(userRow, meta = {}) {
   const nowMs = Date.now();
+  const sessionId = meta.sessionId || crypto.randomUUID();
+  const deviceLabel = sanitizeDeviceLabel(meta.deviceLabel);
+  const userAgent = meta.userAgent ? String(meta.userAgent).slice(0, 180) : null;
+  const tokenVersion = Number(userRow.token_version || 0);
+
   const accessToken = signJwt(
-    { sub: userRow.id, role: 'parent', email: userRow.email },
+    {
+      sub: userRow.id,
+      role: 'parent',
+      email: userRow.email,
+      tv: tokenVersion,
+      sid: sessionId,
+    },
     config.accessTokenTtlSec,
   );
   const refreshToken = generateOpaqueToken();
   const refreshExpiresMs = nowMs + config.refreshTokenTtlDays * 86_400_000;
+
   db.prepare(`
-    INSERT INTO refresh_tokens (token_hash, user_id, expires_at_ms, revoked, created_at_ms)
-    VALUES (?, ?, ?, 0, ?)
-  `).run(sha256Hex(refreshToken), userRow.id, refreshExpiresMs, nowMs);
+    INSERT INTO refresh_tokens (
+      token_hash, user_id, session_id, device_label, user_agent,
+      last_used_at_ms, expires_at_ms, revoked, created_at_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+  `).run(
+    sha256Hex(refreshToken),
+    userRow.id,
+    sessionId,
+    deviceLabel,
+    userAgent,
+    nowMs,
+    refreshExpiresMs,
+    nowMs,
+  );
+
+  const canon = userRow.canonical_email || canonicalizeEmail(userRow.email);
+  const trialEligible = !hasExistingTrialClaim(canon, userRow.signup_device_hash || null);
 
   return {
     accessToken,
     refreshToken,
+    sessionId,
     parentName: userRow.name,
     parentEmail: userRow.email,
+    emailVerified: Boolean(userRow.email_verified),
+    trialEligible,
     license: buildLicenseDto(userRow, nowMs),
   };
 }
@@ -105,26 +200,125 @@ function getBearerPayload(request) {
   return verifyJwt(header.slice(7).trim());
 }
 
-function requireParent(request, reply) {
-  const payload = getBearerPayload(request);
-  if (!payload || payload.role !== 'parent' || !payload.sub) {
-    reply.code(401).send({ error: 'unauthorized', message: 'Valid parent session required.' });
-    return null;
+function validateParentPayload(payload) {
+  if (!payload || payload.role !== 'parent' || !payload.sub) return null;
+  const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(payload.sub);
+  if (!userRow) return null;
+
+  const expectedTv = Number(userRow.token_version || 0);
+  const tokenTv = payload.tv === undefined ? 0 : Number(payload.tv);
+  if (tokenTv !== expectedTv) return null;
+
+  if (payload.sid) {
+    const activeSession = db.prepare(`
+      SELECT session_id
+      FROM refresh_tokens
+      WHERE session_id = ? AND user_id = ? AND revoked = 0 AND expires_at_ms > ?
+      LIMIT 1
+    `).get(String(payload.sid), userRow.id, Date.now());
+    if (!activeSession) return null;
   }
-  return payload;
+
+  return {
+    payload,
+    userRow,
+    sessionId: payload.sid ? String(payload.sid) : null,
+  };
 }
 
-function requireChild(request, reply) {
-  const payload = getBearerPayload(request);
-  if (!payload || payload.role !== 'child' || !payload.deviceId || !payload.parentId) {
-    reply.code(401).send({ error: 'unauthorized', message: 'Valid child device token required.' });
+function requireParent(request, reply) {
+  const auth = validateParentPayload(getBearerPayload(request));
+  if (!auth) {
+    reply.code(401).send({ error: 'unauthorized', message: 'Valid Astha Nest session required.' });
     return null;
   }
-  return payload;
+  return auth;
+}
+
+function requireEntitledParent(request, reply) {
+  const auth = requireParent(request, reply);
+  if (!auth) return null;
+  if (config.requireEmailVerification && !auth.userRow.email_verified) {
+    reply.code(403).send({
+      error: 'email_unverified',
+      message: 'Verify your email address to unlock this feature.',
+    });
+    return null;
+  }
+  if (!isUserEntitled(auth.userRow, Date.now())) {
+    reply.code(403).send({
+      error: 'subscription_required',
+      message: 'Your trial or license has expired. Activate a license key to continue.',
+    });
+    return null;
+  }
+  return auth;
+}
+
+function requireActiveChild(request, reply) {
+  const payload = getBearerPayload(request);
+  if (!payload || payload.role !== 'child' || !payload.deviceId || !payload.parentId) {
+    reply.code(401).send({ error: 'unauthorized', message: 'Valid Astha Bird device token required.' });
+    return null;
+  }
+  const deviceRow = db.prepare('SELECT * FROM devices WHERE id = ? AND parent_id = ?')
+    .get(payload.deviceId, payload.parentId);
+  if (!deviceRow) {
+    reply.code(401).send({ error: 'unpaired', message: 'Device is no longer paired.' });
+    return null;
+  }
+  return { payload, deviceRow };
 }
 
 function isValidEmail(email) {
   return typeof email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+}
+
+function createEmailOtp(userId, email, purpose) {
+  const nowMs = Date.now();
+  const code = generateEmailOtpDigits();
+  const expiresAtMs = nowMs + config.emailOtpTtlMinutes * 60_000;
+  const codeHash = sha256Hex(`${purpose}:${userId}:${code}`);
+
+  db.prepare('UPDATE email_otps SET used = 1 WHERE user_id = ? AND purpose = ? AND used = 0')
+    .run(userId, purpose);
+  db.prepare(`
+    INSERT INTO email_otps (id, user_id, email, purpose, code_hash, attempts, expires_at_ms, used, created_at_ms)
+    VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?)
+  `).run(crypto.randomUUID(), userId, email, purpose, codeHash, expiresAtMs, nowMs);
+
+  return { code, expiresAtMs };
+}
+
+function verifyEmailOtp(userId, purpose, inputCode) {
+  const cleanCode = String(inputCode || '').trim();
+  if (!/^\d{6}$/.test(cleanCode)) {
+    return { ok: false, status: 400, error: 'invalid_code', message: 'Enter the 6-digit verification code.' };
+  }
+  const nowMs = Date.now();
+  const row = db.prepare(`
+    SELECT * FROM email_otps
+    WHERE user_id = ? AND purpose = ? AND used = 0
+    ORDER BY created_at_ms DESC
+    LIMIT 1
+  `).get(userId, purpose);
+
+  if (!row || row.expires_at_ms <= nowMs) {
+    return { ok: false, status: 400, error: 'code_expired', message: 'Code is invalid or expired. Request a new one.' };
+  }
+  if (row.attempts >= MAX_OTP_ATTEMPTS) {
+    db.prepare('UPDATE email_otps SET used = 1 WHERE id = ?').run(row.id);
+    return { ok: false, status: 429, error: 'too_many_attempts', message: 'Too many wrong attempts. Request a new code.' };
+  }
+
+  const expectedHash = sha256Hex(`${purpose}:${userId}:${cleanCode}`);
+  if (!constantTimeEqualHex(row.code_hash, expectedHash)) {
+    db.prepare('UPDATE email_otps SET attempts = attempts + 1 WHERE id = ?').run(row.id);
+    return { ok: false, status: 400, error: 'invalid_code', message: 'Incorrect verification code.' };
+  }
+
+  db.prepare('UPDATE email_otps SET used = 1 WHERE id = ?').run(row.id);
+  return { ok: true };
 }
 
 function haversineMeters(lat1, lng1, lat2, lng2) {
@@ -141,7 +335,7 @@ function evaluateSafeZones(deviceId, parentId, lat, lng, occurredAtMs) {
   const zones = db.prepare('SELECT * FROM safe_zones WHERE device_id = ? AND is_active = 1').all(deviceId);
   if (zones.length === 0) return;
   const device = db.prepare('SELECT name FROM devices WHERE id = ?').get(deviceId);
-  const deviceName = device ? device.name : 'Child Device';
+  const deviceName = device ? device.name : 'Astha Bird Device';
 
   for (const zone of zones) {
     const dist = haversineMeters(lat, lng, zone.latitude, zone.longitude);
@@ -150,7 +344,6 @@ function evaluateSafeZones(deviceId, parentId, lat, lng, occurredAtMs) {
     if (prevState !== nextState) {
       db.prepare('UPDATE safe_zones SET last_state = ?, updated_at_ms = ? WHERE id = ?')
         .run(nextState, occurredAtMs, zone.id);
-      // Emit alert on real transitions (ignore initial unknown baseline unless outside)
       if (prevState === 'inside' || prevState === 'outside' || nextState === 'outside') {
         sendToParent(parentId, {
           type: 'geofence.alert',
@@ -180,27 +373,49 @@ function readReleasesManifest() {
   }
 }
 
+function validateAllowedUpdateUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (!config.updateAllowedHosts.includes(host)) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function normalizeUpdateAppKey(raw) {
+  const value = String(raw || '').trim().toLowerCase();
+  if (value === 'nest' || value === 'parent') return { query: value, canonical: 'nest', fallback: 'parent' };
+  if (value === 'bird' || value === 'child') return { query: value, canonical: 'bird', fallback: 'child' };
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // Health Check & Self-Hosted App Update Check
 // ---------------------------------------------------------------------------
 fastify.get('/health', async () => ({
   status: 'ok',
-  version: '1.1.0',
+  version: '1.2.0',
+  smtpConfigured: isSmtpConfigured(),
   serverTimeMs: Date.now(),
 }));
 
 fastify.get('/api/v1/app/update', async (request, reply) => {
-  const appKey = String((request.query && request.query.app) || '').trim().toLowerCase();
+  const normalized = normalizeUpdateAppKey(request.query && request.query.app);
   const currentCode = Number((request.query && request.query.versionCode) || 0);
-  if (appKey !== 'parent' && appKey !== 'child') {
-    return reply.code(400).send({ error: 'invalid_app', message: 'Query parameter app must be parent or child.' });
+  if (!normalized) {
+    return reply.code(400).send({ error: 'invalid_app', message: 'Query parameter app must be nest, bird, parent, or child.' });
   }
   const safeCurrent = Number.isFinite(currentCode) && currentCode > 0 ? Math.floor(currentCode) : 0;
   const manifest = readReleasesManifest();
-  const entry = manifest && manifest[appKey];
+  const entry = manifest && (manifest[normalized.canonical] || manifest[normalized.fallback]);
   if (!entry || !Number.isFinite(Number(entry.versionCode))) {
     return reply.send({
-      app: appKey,
+      app: normalized.query,
       updateAvailable: false,
       latestVersionCode: safeCurrent,
       latestVersionName: '',
@@ -212,11 +427,9 @@ fastify.get('/api/v1/app/update', async (request, reply) => {
   }
 
   const latestCode = Math.floor(Number(entry.versionCode));
-  const apkUrl = typeof entry.apkUrl === 'string' && /^https:\/\//i.test(entry.apkUrl.trim())
-    ? entry.apkUrl.trim()
-    : null;
+  const apkUrl = validateAllowedUpdateUrl(entry.apkUrl);
   return reply.send({
-    app: appKey,
+    app: normalized.query,
     updateAvailable: latestCode > safeCurrent && Boolean(apkUrl),
     latestVersionCode: latestCode,
     latestVersionName: String(entry.versionName || ''),
@@ -228,7 +441,7 @@ fastify.get('/api/v1/app/update', async (request, reply) => {
 });
 
 // ---------------------------------------------------------------------------
-// Parent Auth & 3-Day Trial
+// Parent Auth, Email OTP Verification, Trial Lock & Password Recovery
 // ---------------------------------------------------------------------------
 fastify.post(
   '/api/v1/auth/register',
@@ -238,6 +451,8 @@ fastify.post(
     const name = String(body.name || '').trim();
     const email = String(body.email || '').trim().toLowerCase();
     const password = String(body.password || '');
+    const deviceClaimHash = computeDeviceClaimHash(body.deviceFingerprint);
+    const deviceLabel = sanitizeDeviceLabel(body.deviceLabel);
 
     if (name.length < 2 || name.length > 80) {
       return reply.code(400).send({ error: 'invalid_name', message: 'Enter your name (2–80 characters).' });
@@ -245,29 +460,202 @@ fastify.post(
     if (!isValidEmail(email)) {
       return reply.code(400).send({ error: 'invalid_email', message: 'Enter a valid email address.' });
     }
-    if (password.length < 6 || password.length > 128) {
-      return reply.code(400).send({ error: 'invalid_password', message: 'Password must be at least 6 characters.' });
+    if (isDisposableEmailDomain(email)) {
+      return reply.code(400).send({
+        error: 'disposable_email',
+        message: 'Temporary email addresses are not allowed. Use a trusted Gmail or personal email.',
+      });
+    }
+    if (password.length < config.minPasswordLength || password.length > 128) {
+      return reply.code(400).send({
+        error: 'invalid_password',
+        message: `Password must be at least ${config.minPasswordLength} characters.`,
+      });
     }
 
-    const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+    const canonicalEmail = canonicalizeEmail(email);
+    const existing = db.prepare('SELECT id FROM users WHERE email = ? OR canonical_email = ?').get(email, canonicalEmail);
     if (existing) {
-      return reply.code(409).send({ error: 'email_exists', message: 'An account with this email already exists.' });
+      return reply.code(409).send({
+        error: 'email_exists',
+        message: 'An Astha Nest account already exists for this email address.',
+      });
     }
 
     const nowMs = Date.now();
-    const trialExpiresMs = nowMs + config.trialDurationHours * 3_600_000;
     const id = crypto.randomUUID();
     const passwordHash = hashSecret(password);
+    const trialEligible = !hasExistingTrialClaim(canonicalEmail, deviceClaimHash);
+    const emailVerified = config.requireEmailVerification ? 0 : 1;
+    const shouldGrantNow = emailVerified === 1 && trialEligible;
+    const trialExpiresMs = shouldGrantNow ? nowMs + config.trialDurationHours * 3_600_000 : nowMs;
+    const planName = trialEligible ? '3-Day Free Trial' : 'License Required';
 
-    db.prepare(`
-      INSERT INTO users (
-        id, name, email, password_hash, trial_started_at_ms,
-        license_plan_name, license_expires_at_ms, max_devices, masked_license_key, created_at_ms
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
-    `).run(id, name, email, passwordHash, nowMs, '3-Day Free Trial', trialExpiresMs, config.trialMaxDevices, nowMs);
+    const createTx = db.transaction(() => {
+      db.prepare(`
+        INSERT INTO users (
+          id, name, email, canonical_email, password_hash, email_verified, email_verified_at_ms,
+          trial_started_at_ms, license_plan_name, license_expires_at_ms, max_devices,
+          masked_license_key, signup_device_hash, token_version, failed_login_count, locked_until_ms,
+          role, created_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, 0, 0, 'parent', ?)
+      `).run(
+        id,
+        name,
+        email,
+        canonicalEmail,
+        passwordHash,
+        emailVerified,
+        emailVerified ? nowMs : null,
+        nowMs,
+        planName,
+        trialExpiresMs,
+        config.trialMaxDevices,
+        deviceClaimHash,
+        nowMs,
+      );
+
+      if (shouldGrantNow) {
+        db.prepare('INSERT OR IGNORE INTO trial_claims (id, claim_type, claim_hash, user_id, created_at_ms) VALUES (?, ?, ?, ?, ?)')
+          .run(crypto.randomUUID(), 'email', sha256Hex(`email:${canonicalEmail}`), id, nowMs);
+        if (deviceClaimHash) {
+          db.prepare('INSERT OR IGNORE INTO trial_claims (id, claim_type, claim_hash, user_id, created_at_ms) VALUES (?, ?, ?, ?, ?)')
+            .run(crypto.randomUUID(), 'device', deviceClaimHash, id, nowMs);
+        }
+      }
+    });
+    createTx();
+
+    let verificationSent = false;
+    if (!emailVerified) {
+      const { code } = createEmailOtp(id, email, 'verify_email');
+      const mailResult = await sendOtpEmail({
+        to: email,
+        name,
+        code,
+        purpose: 'verify_email',
+        ttlMinutes: config.emailOtpTtlMinutes,
+        logger: fastify.log,
+      });
+      verificationSent = mailResult.sent;
+    }
 
     const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
-    return reply.code(201).send(issueParentTokens(userRow));
+    return reply.code(201).send({
+      ...issueParentTokens(userRow, { deviceLabel, userAgent: request.headers['user-agent'] }),
+      verificationSent,
+      trialEligible,
+    });
+  },
+);
+
+fastify.post(
+  '/api/v1/auth/verify-email',
+  { config: { rateLimit: { max: 12, timeWindow: '15 minutes' } } },
+  async (request, reply) => {
+    const auth = requireParent(request, reply);
+    if (!auth) return;
+    const { userRow } = auth;
+    if (userRow.email_verified) {
+      return reply.send({
+        ok: true,
+        emailVerified: true,
+        trialGranted: false,
+        license: buildLicenseDto(userRow, Date.now()),
+      });
+    }
+
+    const code = String((request.body && request.body.code) || '').trim();
+    const check = verifyEmailOtp(userRow.id, 'verify_email', code);
+    if (!check.ok) {
+      return reply.code(check.status).send({ error: check.error, message: check.message });
+    }
+
+    const bodyDeviceHash = computeDeviceClaimHash(request.body && request.body.deviceFingerprint);
+    const deviceClaimHash = bodyDeviceHash || userRow.signup_device_hash || null;
+    const canonicalEmail = userRow.canonical_email || canonicalizeEmail(userRow.email);
+    const nowMs = Date.now();
+
+    let trialGranted = false;
+    const verifyTx = db.transaction(() => {
+      const eligible = !userRow.masked_license_key && !hasExistingTrialClaim(canonicalEmail, deviceClaimHash);
+      let nextPlan = userRow.license_plan_name;
+      let nextExpires = userRow.license_expires_at_ms;
+      if (eligible) {
+        nextPlan = '3-Day Free Trial';
+        nextExpires = nowMs + config.trialDurationHours * 3_600_000;
+        trialGranted = true;
+        db.prepare('INSERT OR IGNORE INTO trial_claims (id, claim_type, claim_hash, user_id, created_at_ms) VALUES (?, ?, ?, ?, ?)')
+          .run(crypto.randomUUID(), 'email', sha256Hex(`email:${canonicalEmail}`), userRow.id, nowMs);
+        if (deviceClaimHash) {
+          db.prepare('INSERT OR IGNORE INTO trial_claims (id, claim_type, claim_hash, user_id, created_at_ms) VALUES (?, ?, ?, ?, ?)')
+            .run(crypto.randomUUID(), 'device', deviceClaimHash, userRow.id, nowMs);
+        }
+      } else if (!userRow.masked_license_key) {
+        nextPlan = 'License Required';
+      }
+
+      db.prepare(`
+        UPDATE users
+        SET email_verified = 1, email_verified_at_ms = ?, license_plan_name = ?,
+            license_expires_at_ms = ?, signup_device_hash = COALESCE(signup_device_hash, ?)
+        WHERE id = ?
+      `).run(nowMs, nextPlan, nextExpires, deviceClaimHash, userRow.id);
+    });
+    verifyTx();
+
+    const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userRow.id);
+    return reply.send({
+      ok: true,
+      emailVerified: true,
+      trialGranted,
+      license: buildLicenseDto(updated, nowMs),
+    });
+  },
+);
+
+fastify.post(
+  '/api/v1/auth/resend-verification',
+  { config: { rateLimit: { max: 5, timeWindow: '15 minutes' } } },
+  async (request, reply) => {
+    const auth = requireParent(request, reply);
+    if (!auth) return;
+    const { userRow } = auth;
+    if (userRow.email_verified) {
+      return reply.send({ ok: true, sent: false, message: 'Your email is already verified.' });
+    }
+
+    const latest = db.prepare(`
+      SELECT created_at_ms FROM email_otps
+      WHERE user_id = ? AND purpose = 'verify_email'
+      ORDER BY created_at_ms DESC LIMIT 1
+    `).get(userRow.id);
+    const nowMs = Date.now();
+    if (latest && nowMs - latest.created_at_ms < OTP_RESEND_COOLDOWN_MS) {
+      const waitSec = Math.ceil((OTP_RESEND_COOLDOWN_MS - (nowMs - latest.created_at_ms)) / 1000);
+      return reply.code(429).send({
+        error: 'cooldown',
+        message: `Please wait ${waitSec}s before requesting another code.`,
+      });
+    }
+
+    const { code } = createEmailOtp(userRow.id, userRow.email, 'verify_email');
+    const mailResult = await sendOtpEmail({
+      to: userRow.email,
+      name: userRow.name,
+      code,
+      purpose: 'verify_email',
+      ttlMinutes: config.emailOtpTtlMinutes,
+      logger: fastify.log,
+    });
+
+    return reply.send({
+      ok: true,
+      sent: mailResult.sent,
+      message: mailResult.sent
+        ? 'A new 6-digit verification code was sent to your email.'
+        : 'Email delivery is unavailable right now. Please try again later or contact support.',
+    });
   },
 );
 
@@ -278,17 +666,116 @@ fastify.post(
     const body = request.body || {};
     const email = String(body.email || '').trim().toLowerCase();
     const password = String(body.password || '');
+    const deviceLabel = sanitizeDeviceLabel(body.deviceLabel);
+    const nowMs = Date.now();
 
     const userRow = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+    if (userRow && userRow.locked_until_ms && userRow.locked_until_ms > nowMs) {
+      const waitMin = Math.max(1, Math.ceil((userRow.locked_until_ms - nowMs) / 60_000));
+      return reply.code(423).send({
+        error: 'account_locked',
+        message: `Too many failed sign-in attempts. Try again in ${waitMin} minute(s).`,
+      });
+    }
+
     if (!userRow || !verifySecret(password, userRow.password_hash)) {
+      if (userRow) {
+        const nextFails = Number(userRow.failed_login_count || 0) + 1;
+        const lockUntil = nextFails >= MAX_FAILED_LOGINS ? nowMs + LOGIN_LOCK_MS : 0;
+        db.prepare('UPDATE users SET failed_login_count = ?, locked_until_ms = ? WHERE id = ?')
+          .run(lockUntil ? 0 : nextFails, lockUntil, userRow.id);
+      }
       return reply.code(401).send({ error: 'invalid_credentials', message: 'Invalid email or password.' });
     }
-    return reply.send(issueParentTokens(userRow));
+
+    db.prepare('UPDATE users SET failed_login_count = 0, locked_until_ms = 0 WHERE id = ?').run(userRow.id);
+    return reply.send(issueParentTokens(userRow, { deviceLabel, userAgent: request.headers['user-agent'] }));
+  },
+);
+
+fastify.post(
+  '/api/v1/auth/forgot-password',
+  { config: { rateLimit: { max: 6, timeWindow: '15 minutes' } } },
+  async (request, reply) => {
+    const email = String((request.body && request.body.email) || '').trim().toLowerCase();
+    if (!isValidEmail(email)) {
+      return reply.code(400).send({ error: 'invalid_email', message: 'Enter a valid email address.' });
+    }
+
+    // Always return a neutral message to prevent account enumeration
+    const userRow = db.prepare('SELECT id, name, email FROM users WHERE email = ?').get(email);
+    let sent = false;
+    if (userRow) {
+      const { code } = createEmailOtp(userRow.id, userRow.email, 'reset_password');
+      const mailResult = await sendOtpEmail({
+        to: userRow.email,
+        name: userRow.name,
+        code,
+        purpose: 'reset_password',
+        ttlMinutes: config.emailOtpTtlMinutes,
+        logger: fastify.log,
+      });
+      sent = mailResult.sent;
+    }
+
+    return reply.send({
+      ok: true,
+      smtpConfigured: isSmtpConfigured(),
+      sent,
+      message: isSmtpConfigured()
+        ? 'If an account matches that email, a 6-digit reset code has been sent.'
+        : 'Email service is not configured yet. Ask your administrator for a one-time reset code.',
+    });
+  },
+);
+
+fastify.post(
+  '/api/v1/auth/reset-password',
+  { config: { rateLimit: { max: 10, timeWindow: '15 minutes' } } },
+  async (request, reply) => {
+    const body = request.body || {};
+    const email = String(body.email || '').trim().toLowerCase();
+    const code = String(body.code || '').trim();
+    const newPassword = String(body.newPassword || '');
+
+    if (!isValidEmail(email)) {
+      return reply.code(400).send({ error: 'invalid_email', message: 'Enter a valid email address.' });
+    }
+    if (newPassword.length < config.minPasswordLength || newPassword.length > 128) {
+      return reply.code(400).send({
+        error: 'invalid_password',
+        message: `New password must be at least ${config.minPasswordLength} characters.`,
+      });
+    }
+
+    const userRow = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+    if (!userRow) {
+      return reply.code(400).send({ error: 'invalid_code', message: 'Invalid email or reset code.' });
+    }
+
+    const check = verifyEmailOtp(userRow.id, 'reset_password', code);
+    if (!check.ok) {
+      return reply.code(check.status).send({ error: check.error, message: check.message });
+    }
+
+    const newHash = hashSecret(newPassword);
+    db.prepare(`
+      UPDATE users
+      SET password_hash = ?, token_version = token_version + 1,
+          failed_login_count = 0, locked_until_ms = 0
+      WHERE id = ?
+    `).run(newHash, userRow.id);
+    db.prepare('UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?').run(userRow.id);
+    disconnectParentSockets(userRow.id);
+
+    return reply.send({ ok: true, message: 'Password updated. Please sign in with your new password.' });
   },
 );
 
 fastify.post('/api/v1/auth/refresh', async (request, reply) => {
-  const refreshToken = String((request.body && request.body.refreshToken) || '').trim();
+  const body = request.body || {};
+  const refreshToken = String(body.refreshToken || '').trim();
+  const deviceLabel = body.deviceLabel ? sanitizeDeviceLabel(body.deviceLabel) : null;
   if (!refreshToken) {
     return reply.code(400).send({ error: 'missing_token', message: 'Refresh token required.' });
   }
@@ -303,14 +790,186 @@ fastify.post('/api/v1/auth/refresh', async (request, reply) => {
   }
 
   db.prepare('UPDATE refresh_tokens SET revoked = 1 WHERE token_hash = ?').run(tokenHash);
-  return reply.send(issueParentTokens(userRow));
+  const nextSessionId = row.session_id || crypto.randomUUID();
+  return reply.send(issueParentTokens(userRow, {
+    sessionId: nextSessionId,
+    deviceLabel: deviceLabel || row.device_label,
+    userAgent: request.headers['user-agent'] || row.user_agent,
+  }));
 });
 
 fastify.post('/api/v1/auth/logout', async (request, reply) => {
   const refreshToken = String((request.body && request.body.refreshToken) || '').trim();
   if (refreshToken) {
-    db.prepare('UPDATE refresh_tokens SET revoked = 1 WHERE token_hash = ?').run(sha256Hex(refreshToken));
+    const tokenHash = sha256Hex(refreshToken);
+    const row = db.prepare('SELECT user_id, session_id FROM refresh_tokens WHERE token_hash = ?').get(tokenHash);
+    db.prepare('UPDATE refresh_tokens SET revoked = 1 WHERE token_hash = ?').run(tokenHash);
+    if (row && row.session_id) {
+      disconnectParentSockets(row.user_id, { onlySessionId: row.session_id });
+    }
   }
+  return reply.send({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// Active Session Management & Account Profile
+// ---------------------------------------------------------------------------
+fastify.get('/api/v1/auth/sessions', async (request, reply) => {
+  const auth = requireParent(request, reply);
+  if (!auth) return;
+  const nowMs = Date.now();
+  const rows = db.prepare(`
+    SELECT session_id, device_label, created_at_ms, last_used_at_ms, expires_at_ms
+    FROM refresh_tokens
+    WHERE user_id = ? AND revoked = 0 AND expires_at_ms > ?
+    ORDER BY last_used_at_ms DESC, created_at_ms DESC
+  `).all(auth.userRow.id, nowMs);
+
+  const seen = new Set();
+  const sessions = [];
+  for (const r of rows) {
+    const sid = r.session_id || 'legacy';
+    if (seen.has(sid)) continue;
+    seen.add(sid);
+    sessions.push({
+      sessionId: sid,
+      deviceLabel: r.device_label || 'Astha Nest Device',
+      createdAtMs: r.created_at_ms,
+      lastUsedAtMs: r.last_used_at_ms || r.created_at_ms,
+      expiresAtMs: r.expires_at_ms,
+      isCurrent: Boolean(auth.sessionId && sid === auth.sessionId),
+    });
+  }
+  return reply.send(sessions);
+});
+
+fastify.post('/api/v1/auth/logout-others', async (request, reply) => {
+  const auth = requireParent(request, reply);
+  if (!auth) return;
+  const { userRow, sessionId } = auth;
+  const keepSid = sessionId || crypto.randomUUID();
+  const deviceLabel = sanitizeDeviceLabel(request.body && request.body.deviceLabel);
+
+  db.prepare('UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?').run(userRow.id);
+  db.prepare('UPDATE users SET token_version = token_version + 1 WHERE id = ?').run(userRow.id);
+  disconnectParentSockets(userRow.id, { keepSessionId: keepSid });
+
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userRow.id);
+  const tokens = issueParentTokens(updated, {
+    sessionId: keepSid,
+    deviceLabel,
+    userAgent: request.headers['user-agent'],
+  });
+  return reply.send({ ok: true, ...tokens });
+});
+
+fastify.delete('/api/v1/auth/sessions/:sessionId', async (request, reply) => {
+  const auth = requireParent(request, reply);
+  if (!auth) return;
+  const targetId = String(request.params.sessionId || '').trim();
+  if (!targetId) return reply.code(400).send({ error: 'invalid_session', message: 'Session ID required.' });
+
+  const info = db.prepare('UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ? AND session_id = ? AND revoked = 0')
+    .run(auth.userRow.id, targetId);
+  if (info.changes === 0) {
+    return reply.code(404).send({ error: 'not_found', message: 'Session not found.' });
+  }
+  disconnectParentSockets(auth.userRow.id, { onlySessionId: targetId });
+  return reply.send({ ok: true });
+});
+
+fastify.get('/api/v1/account/profile', async (request, reply) => {
+  const auth = requireParent(request, reply);
+  if (!auth) return;
+  const u = auth.userRow;
+  const nowMs = Date.now();
+  const activeSessionCount = db.prepare(`
+    SELECT COUNT(DISTINCT COALESCE(session_id, token_hash)) AS cnt
+    FROM refresh_tokens
+    WHERE user_id = ? AND revoked = 0 AND expires_at_ms > ?
+  `).get(u.id, nowMs).cnt;
+
+  return reply.send({
+    id: u.id,
+    name: u.name,
+    email: u.email,
+    emailVerified: Boolean(u.email_verified),
+    activeSessionCount,
+    license: buildLicenseDto(u, nowMs),
+  });
+});
+
+fastify.patch('/api/v1/account/profile', async (request, reply) => {
+  const auth = requireParent(request, reply);
+  if (!auth) return;
+  const name = String((request.body && request.body.name) || '').trim();
+  if (name.length < 2 || name.length > 80) {
+    return reply.code(400).send({ error: 'invalid_name', message: 'Enter your name (2–80 characters).' });
+  }
+  db.prepare('UPDATE users SET name = ? WHERE id = ?').run(name, auth.userRow.id);
+  return reply.send({ ok: true, name });
+});
+
+fastify.post(
+  '/api/v1/account/change-password',
+  { config: { rateLimit: { max: 8, timeWindow: '15 minutes' } } },
+  async (request, reply) => {
+    const auth = requireParent(request, reply);
+    if (!auth) return;
+    const { userRow, sessionId } = auth;
+    const body = request.body || {};
+    const currentPassword = String(body.currentPassword || '');
+    const newPassword = String(body.newPassword || '');
+    const deviceLabel = sanitizeDeviceLabel(body.deviceLabel);
+
+    if (!verifySecret(currentPassword, userRow.password_hash)) {
+      return reply.code(401).send({ error: 'wrong_password', message: 'Current password is incorrect.' });
+    }
+    if (newPassword.length < config.minPasswordLength || newPassword.length > 128) {
+      return reply.code(400).send({
+        error: 'invalid_password',
+        message: `New password must be at least ${config.minPasswordLength} characters.`,
+      });
+    }
+    if (currentPassword === newPassword) {
+      return reply.code(400).send({ error: 'same_password', message: 'Choose a different new password.' });
+    }
+
+    const keepSid = sessionId || crypto.randomUUID();
+    db.prepare('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?')
+      .run(hashSecret(newPassword), userRow.id);
+    db.prepare('UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?').run(userRow.id);
+    disconnectParentSockets(userRow.id, { keepSessionId: keepSid });
+
+    const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(userRow.id);
+    const tokens = issueParentTokens(updated, {
+      sessionId: keepSid,
+      deviceLabel,
+      userAgent: request.headers['user-agent'],
+    });
+    return reply.send({ ok: true, ...tokens });
+  },
+);
+
+fastify.delete('/api/v1/account', async (request, reply) => {
+  const auth = requireParent(request, reply);
+  if (!auth) return;
+  const currentPassword = String((request.body && request.body.currentPassword) || '');
+  if (!verifySecret(currentPassword, auth.userRow.password_hash)) {
+    return reply.code(401).send({ error: 'wrong_password', message: 'Enter your current password to delete this account.' });
+  }
+
+  const devices = db.prepare('SELECT id FROM devices WHERE parent_id = ?').all(auth.userRow.id);
+  for (const d of devices) {
+    const sock = childSockets.get(d.id);
+    if (sock) {
+      try { sock.close(4001, 'Account deleted'); } catch { /* ignore */ }
+      childSockets.delete(d.id);
+    }
+  }
+  disconnectParentSockets(auth.userRow.id);
+  // Deleting user cascades devices/locations/zones/notifications/tokens; trial_claims intentionally remain
+  db.prepare('DELETE FROM users WHERE id = ?').run(auth.userRow.id);
   return reply.send({ ok: true });
 });
 
@@ -318,46 +977,44 @@ fastify.post('/api/v1/auth/logout', async (request, reply) => {
 // Parent Device Registry & Pairing
 // ---------------------------------------------------------------------------
 fastify.get('/api/v1/devices', async (request, reply) => {
-  const parent = requireParent(request, reply);
-  if (!parent) return;
-  const rows = db.prepare('SELECT * FROM devices WHERE parent_id = ? ORDER BY last_seen_at_ms DESC').all(parent.sub);
+  const auth = requireParent(request, reply);
+  if (!auth) return;
+  const rows = db.prepare('SELECT * FROM devices WHERE parent_id = ? ORDER BY last_seen_at_ms DESC').all(auth.userRow.id);
   return reply.send(rows.map(buildDeviceDto));
 });
 
 fastify.delete('/api/v1/devices/:id', async (request, reply) => {
-  const parent = requireParent(request, reply);
-  if (!parent) return;
+  const auth = requireParent(request, reply);
+  if (!auth) return;
   const deviceId = String(request.params.id || '');
-  const info = db.prepare('DELETE FROM devices WHERE id = ? AND parent_id = ?').run(deviceId, parent.sub);
+  const info = db.prepare('DELETE FROM devices WHERE id = ? AND parent_id = ?').run(deviceId, auth.userRow.id);
   if (info.changes === 0) {
     return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
   }
   const sock = childSockets.get(deviceId);
   if (sock) {
-    sock.close(4001, 'Unpaired by parent');
+    try { sock.close(4001, 'Unpaired by parent'); } catch { /* ignore */ }
     childSockets.delete(deviceId);
   }
   return reply.code(204).send();
 });
 
 fastify.post('/api/v1/pairing/create', async (request, reply) => {
-  const parent = requireParent(request, reply);
-  if (!parent) return;
+  const auth = requireEntitledParent(request, reply);
+  if (!auth) return;
+  const { userRow } = auth;
 
-  const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(parent.sub);
-  if (!userRow) return reply.code(401).send({ error: 'unauthorized', message: 'Account not found.' });
-
-  const deviceCount = db.prepare('SELECT COUNT(*) AS cnt FROM devices WHERE parent_id = ?').get(parent.sub).cnt;
+  const deviceCount = db.prepare('SELECT COUNT(*) AS cnt FROM devices WHERE parent_id = ?').get(userRow.id).cnt;
   if (deviceCount >= userRow.max_devices) {
     return reply.code(403).send({
       error: 'device_limit',
-      message: `Your plan allows up to ${userRow.max_devices} paired child device(s).`,
+      message: `Your plan allows up to ${userRow.max_devices} paired Astha Bird device(s).`,
     });
   }
 
   const nowMs = Date.now();
-  const expiresAtMs = nowMs + 10 * 60_000; // 10-minute TTL
-  db.prepare('DELETE FROM pairing_codes WHERE parent_id = ? OR expires_at_ms < ?').run(parent.sub, nowMs);
+  const expiresAtMs = nowMs + 10 * 60_000;
+  db.prepare('DELETE FROM pairing_codes WHERE parent_id = ? OR expires_at_ms < ?').run(userRow.id, nowMs);
 
   let code = generatePairingCodeDigits();
   for (let i = 0; i < 5; i += 1) {
@@ -375,7 +1032,7 @@ fastify.post('/api/v1/pairing/create', async (request, reply) => {
   db.prepare(`
     INSERT INTO pairing_codes (code, parent_id, qr_payload, expires_at_ms, claimed, created_at_ms)
     VALUES (?, ?, ?, ?, 0, ?)
-  `).run(code, parent.sub, qrPayload, expiresAtMs, nowMs);
+  `).run(code, userRow.id, qrPayload, expiresAtMs, nowMs);
 
   return reply.code(201).send({ code, qrPayload, expiresAtMs });
 });
@@ -384,10 +1041,10 @@ fastify.post('/api/v1/pairing/create', async (request, reply) => {
 // Parent Location History
 // ---------------------------------------------------------------------------
 fastify.get('/api/v1/devices/:id/location/history', async (request, reply) => {
-  const parent = requireParent(request, reply);
-  if (!parent) return;
+  const auth = requireParent(request, reply);
+  if (!auth) return;
   const deviceId = String(request.params.id || '');
-  const device = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, parent.sub);
+  const device = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, auth.userRow.id);
   if (!device) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
 
   const range = String((request.query && request.query.range) || '24h');
@@ -416,10 +1073,10 @@ fastify.get('/api/v1/devices/:id/location/history', async (request, reply) => {
 // Parent Safe Zones (Geofencing)
 // ---------------------------------------------------------------------------
 fastify.get('/api/v1/devices/:id/safe-zones', async (request, reply) => {
-  const parent = requireParent(request, reply);
-  if (!parent) return;
+  const auth = requireParent(request, reply);
+  if (!auth) return;
   const deviceId = String(request.params.id || '');
-  const device = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, parent.sub);
+  const device = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, auth.userRow.id);
   if (!device) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
 
   const rows = db.prepare('SELECT * FROM safe_zones WHERE device_id = ? ORDER BY created_at_ms DESC').all(deviceId);
@@ -427,10 +1084,10 @@ fastify.get('/api/v1/devices/:id/safe-zones', async (request, reply) => {
 });
 
 fastify.post('/api/v1/devices/:id/safe-zones', async (request, reply) => {
-  const parent = requireParent(request, reply);
-  if (!parent) return;
+  const auth = requireEntitledParent(request, reply);
+  if (!auth) return;
   const deviceId = String(request.params.id || '');
-  const device = db.prepare('SELECT * FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, parent.sub);
+  const device = db.prepare('SELECT * FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, auth.userRow.id);
   if (!device) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
 
   const body = request.body || {};
@@ -466,11 +1123,11 @@ fastify.post('/api/v1/devices/:id/safe-zones', async (request, reply) => {
 });
 
 fastify.patch('/api/v1/devices/:id/safe-zones/:zoneId', async (request, reply) => {
-  const parent = requireParent(request, reply);
-  if (!parent) return;
+  const auth = requireEntitledParent(request, reply);
+  if (!auth) return;
   const deviceId = String(request.params.id || '');
   const zoneId = String(request.params.zoneId || '');
-  const device = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, parent.sub);
+  const device = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, auth.userRow.id);
   if (!device) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
 
   const existing = db.prepare('SELECT * FROM safe_zones WHERE id = ? AND device_id = ?').get(zoneId, deviceId);
@@ -494,11 +1151,11 @@ fastify.patch('/api/v1/devices/:id/safe-zones/:zoneId', async (request, reply) =
 });
 
 fastify.delete('/api/v1/devices/:id/safe-zones/:zoneId', async (request, reply) => {
-  const parent = requireParent(request, reply);
-  if (!parent) return;
+  const auth = requireParent(request, reply);
+  if (!auth) return;
   const deviceId = String(request.params.id || '');
   const zoneId = String(request.params.zoneId || '');
-  const device = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, parent.sub);
+  const device = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, auth.userRow.id);
   if (!device) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
 
   const info = db.prepare('DELETE FROM safe_zones WHERE id = ? AND device_id = ?').run(zoneId, deviceId);
@@ -510,12 +1167,12 @@ fastify.delete('/api/v1/devices/:id/safe-zones/:zoneId', async (request, reply) 
 // Parent Anti-Uninstall & PIN Guard
 // ---------------------------------------------------------------------------
 fastify.patch('/api/v1/devices/:id/guard', async (request, reply) => {
-  const parent = requireParent(request, reply);
-  if (!parent) return;
+  const auth = requireParent(request, reply);
+  if (!auth) return;
   const deviceId = String(request.params.id || '');
   const enabled = Boolean(request.body && request.body.antiUninstallEnabled);
 
-  const row = db.prepare('SELECT * FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, parent.sub);
+  const row = db.prepare('SELECT * FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, auth.userRow.id);
   if (!row) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
 
   db.prepare('UPDATE devices SET anti_uninstall_enabled = ? WHERE id = ?').run(enabled ? 1 : 0, deviceId);
@@ -529,15 +1186,15 @@ fastify.patch('/api/v1/devices/:id/guard', async (request, reply) => {
 });
 
 fastify.post('/api/v1/devices/:id/guard/pin', async (request, reply) => {
-  const parent = requireParent(request, reply);
-  if (!parent) return;
+  const auth = requireParent(request, reply);
+  if (!auth) return;
   const deviceId = String(request.params.id || '');
   const pin = String((request.body && request.body.pin) || '').trim();
   if (!/^\d{4,6}$/.test(pin)) {
     return reply.code(400).send({ error: 'invalid_pin', message: 'PIN must be 4 to 6 digits.' });
   }
 
-  const row = db.prepare('SELECT * FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, parent.sub);
+  const row = db.prepare('SELECT * FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, auth.userRow.id);
   if (!row) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
 
   const nowMs = Date.now();
@@ -553,10 +1210,10 @@ fastify.post('/api/v1/devices/:id/guard/pin', async (request, reply) => {
 });
 
 fastify.post('/api/v1/devices/:id/guard/unlock-code', async (request, reply) => {
-  const parent = requireParent(request, reply);
-  if (!parent) return;
+  const auth = requireParent(request, reply);
+  if (!auth) return;
   const deviceId = String(request.params.id || '');
-  const row = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, parent.sub);
+  const row = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, auth.userRow.id);
   if (!row) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
 
   const nowMs = Date.now();
@@ -575,19 +1232,17 @@ fastify.post('/api/v1/devices/:id/guard/unlock-code', async (request, reply) => 
 // Parent Licensing (3-Day Trial & Key Activation)
 // ---------------------------------------------------------------------------
 fastify.get('/api/v1/license/status', async (request, reply) => {
-  const parent = requireParent(request, reply);
-  if (!parent) return;
-  const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(parent.sub);
-  if (!userRow) return reply.code(404).send({ error: 'not_found', message: 'Account not found.' });
-  return reply.send(buildLicenseDto(userRow, Date.now()));
+  const auth = requireParent(request, reply);
+  if (!auth) return;
+  return reply.send(buildLicenseDto(auth.userRow, Date.now()));
 });
 
 fastify.post(
   '/api/v1/license/activate',
   { config: { rateLimit: { max: 10, timeWindow: '15 minutes' } } },
   async (request, reply) => {
-    const parent = requireParent(request, reply);
-    if (!parent) return;
+    const auth = requireParent(request, reply);
+    if (!auth) return;
     const rawKey = String((request.body && request.body.licenseKey) || '').trim().toUpperCase();
     if (rawKey.length < 8) {
       return reply.code(400).send({ error: 'invalid_key', message: 'Enter a valid license key.' });
@@ -602,7 +1257,7 @@ fastify.post(
       if (keyRow.redeemed_by_user_id) {
         return { error: 'already_used', status: 409, message: 'This license key has already been redeemed.' };
       }
-      const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(parent.sub);
+      const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(auth.userRow.id);
       if (!userRow) {
         return { error: 'user_not_found', status: 404, message: 'Account not found.' };
       }
@@ -611,17 +1266,16 @@ fastify.post(
       const baseMs = Math.max(nowMs, userRow.license_expires_at_ms);
       const newExpiresMs = baseMs + keyRow.duration_days * 86_400_000;
 
-      db.prepare(`
-        UPDATE license_keys SET redeemed_by_user_id = ?, redeemed_at_ms = ? WHERE id = ?
-      `).run(parent.sub, nowMs, keyRow.id);
+      db.prepare('UPDATE license_keys SET redeemed_by_user_id = ?, redeemed_at_ms = ? WHERE id = ?')
+        .run(auth.userRow.id, nowMs, keyRow.id);
 
       db.prepare(`
         UPDATE users
         SET license_plan_name = ?, license_expires_at_ms = ?, max_devices = ?, masked_license_key = ?
         WHERE id = ?
-      `).run(keyRow.plan_name, newExpiresMs, keyRow.max_devices, keyRow.masked_key, parent.sub);
+      `).run(keyRow.plan_name, newExpiresMs, keyRow.max_devices, keyRow.masked_key, auth.userRow.id);
 
-      return { user: db.prepare('SELECT * FROM users WHERE id = ?').get(parent.sub) };
+      return { user: db.prepare('SELECT * FROM users WHERE id = ?').get(auth.userRow.id) };
     });
 
     const result = redeemTx();
@@ -636,11 +1290,19 @@ fastify.post(
 // WebRTC ICE Servers (STUN + Ephemeral HMAC TURN credentials)
 // ---------------------------------------------------------------------------
 fastify.get('/api/v1/rtc/ice-servers', async (request, reply) => {
-  const auth = getBearerPayload(request);
-  if (!auth || (!auth.sub && !auth.deviceId)) {
+  const payload = getBearerPayload(request);
+  let actorId = null;
+  if (payload && payload.role === 'parent') {
+    const valid = validateParentPayload(payload);
+    if (valid) actorId = valid.userRow.id;
+  } else if (payload && payload.role === 'child' && payload.deviceId && payload.parentId) {
+    const exists = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?')
+      .get(payload.deviceId, payload.parentId);
+    if (exists) actorId = payload.deviceId;
+  }
+  if (!actorId) {
     return reply.code(401).send({ error: 'unauthorized', message: 'Authentication required.' });
   }
-  const actorId = auth.role === 'child' ? auth.deviceId : auth.sub;
   const creds = createTurnCredentials(actorId, 3600);
   const host = config.publicDomain;
 
@@ -661,7 +1323,7 @@ fastify.get('/api/v1/rtc/ice-servers', async (request, reply) => {
 });
 
 // ---------------------------------------------------------------------------
-// Child Companion Endpoints (Ready for Separate Child APK)
+// Astha Bird Companion Endpoints
 // ---------------------------------------------------------------------------
 fastify.post(
   '/api/v1/pairing/claim',
@@ -669,7 +1331,7 @@ fastify.post(
   async (request, reply) => {
     const body = request.body || {};
     const code = String(body.code || '').trim();
-    const name = String(body.name || 'Child Device').trim().slice(0, 60);
+    const name = String(body.name || 'Astha Bird Device').trim().slice(0, 60);
     const model = String(body.model || 'Android Device').trim().slice(0, 60);
     const androidVersion = String(body.androidVersion || '7.0+').trim().slice(0, 20);
 
@@ -685,11 +1347,18 @@ fastify.post(
       }
 
       const parentRow = db.prepare('SELECT * FROM users WHERE id = ?').get(pairing.parent_id);
-      if (!parentRow) return { error: 'parent_missing', status: 404, message: 'Parent account not found.' };
+      if (!parentRow) return { error: 'parent_missing', status: 404, message: 'Astha Nest account not found.' };
+      if (!isUserEntitled(parentRow, nowMs)) {
+        return {
+          error: 'subscription_required',
+          status: 403,
+          message: 'The Astha Nest account needs an active trial or license before pairing.',
+        };
+      }
 
       const count = db.prepare('SELECT COUNT(*) AS cnt FROM devices WHERE parent_id = ?').get(parentRow.id).cnt;
       if (count >= parentRow.max_devices) {
-        return { error: 'device_limit', status: 403, message: 'Parent account reached maximum device limit.' };
+        return { error: 'device_limit', status: 403, message: 'Astha Nest account reached maximum device limit.' };
       }
 
       const deviceId = crypto.randomUUID();
@@ -732,10 +1401,9 @@ fastify.post(
 );
 
 fastify.get('/api/v1/child/policy', async (request, reply) => {
-  const child = requireChild(request, reply);
+  const child = requireActiveChild(request, reply);
   if (!child) return;
-  const row = db.prepare('SELECT * FROM devices WHERE id = ? AND parent_id = ?').get(child.deviceId, child.parentId);
-  if (!row) return reply.code(404).send({ error: 'unpaired', message: 'Device is no longer paired.' });
+  const row = child.deviceRow;
   return reply.send({
     antiUninstallEnabled: Boolean(row.anti_uninstall_enabled),
     pinConfigured: Boolean(row.pin_hash),
@@ -745,8 +1413,9 @@ fastify.get('/api/v1/child/policy', async (request, reply) => {
 });
 
 fastify.post('/api/v1/child/heartbeat', async (request, reply) => {
-  const child = requireChild(request, reply);
+  const child = requireActiveChild(request, reply);
   if (!child) return;
+  const { deviceId, parentId } = child.payload;
   const body = request.body || {};
   const nowMs = Date.now();
   const batteryPercent = Math.max(0, Math.min(100, Number(body.batteryPercent || 0)));
@@ -760,11 +1429,11 @@ fastify.post('/api/v1/child/heartbeat', async (request, reply) => {
     SET is_online = ?, battery_percent = ?, is_charging = ?, signal_quality = ?,
         device_admin_active = ?, last_seen_at_ms = ?
     WHERE id = ? AND parent_id = ?
-  `).run(isOnline, batteryPercent, isCharging, signalQuality, deviceAdminActive, nowMs, child.deviceId, child.parentId);
+  `).run(isOnline, batteryPercent, isCharging, signalQuality, deviceAdminActive, nowMs, deviceId, parentId);
 
-  sendToParent(child.parentId, {
+  sendToParent(parentId, {
     type: 'device.status',
-    deviceId: child.deviceId,
+    deviceId,
     isOnline: Boolean(isOnline),
     batteryPercent,
     isCharging: Boolean(isCharging),
@@ -777,8 +1446,9 @@ fastify.post('/api/v1/child/heartbeat', async (request, reply) => {
 });
 
 fastify.post('/api/v1/child/location', async (request, reply) => {
-  const child = requireChild(request, reply);
+  const child = requireActiveChild(request, reply);
   if (!child) return;
+  const { deviceId, parentId } = child.payload;
   const body = request.body || {};
   const lat = Number(body.latitude);
   const lng = Number(body.longitude);
@@ -793,18 +1463,18 @@ fastify.post('/api/v1/child/location', async (request, reply) => {
   db.prepare(`
     INSERT INTO location_points (device_id, latitude, longitude, accuracy_meters, speed_mps, address_label, recorded_at_ms)
     VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(child.deviceId, lat, lng, accuracy, speed, addressLabel, recordedAtMs);
+  `).run(deviceId, lat, lng, accuracy, speed, addressLabel, recordedAtMs);
 
   db.prepare(`
     UPDATE devices
     SET latitude = ?, longitude = ?, accuracy_meters = ?, speed_mps = ?,
         address_label = COALESCE(?, address_label), location_updated_at_ms = ?, last_seen_at_ms = ?, is_online = 1
     WHERE id = ? AND parent_id = ?
-  `).run(lat, lng, accuracy, speed, addressLabel, recordedAtMs, Date.now(), child.deviceId, child.parentId);
+  `).run(lat, lng, accuracy, speed, addressLabel, recordedAtMs, Date.now(), deviceId, parentId);
 
-  sendToParent(child.parentId, {
+  sendToParent(parentId, {
     type: 'location.update',
-    deviceId: child.deviceId,
+    deviceId,
     latitude: lat,
     longitude: lng,
     accuracyMeters: accuracy,
@@ -813,7 +1483,7 @@ fastify.post('/api/v1/child/location', async (request, reply) => {
     recordedAtMs,
   });
 
-  evaluateSafeZones(child.deviceId, child.parentId, lat, lng, recordedAtMs);
+  evaluateSafeZones(deviceId, parentId, lat, lng, recordedAtMs);
 
   return reply.send({ ok: true });
 });
@@ -822,12 +1492,11 @@ fastify.post(
   '/api/v1/child/guard/verify-pin',
   { config: { rateLimit: { max: 8, timeWindow: '5 minutes' } } },
   async (request, reply) => {
-    const child = requireChild(request, reply);
+    const child = requireActiveChild(request, reply);
     if (!child) return;
     const pin = String((request.body && request.body.pin) || '').trim();
-    const row = db.prepare('SELECT pin_hash FROM devices WHERE id = ? AND parent_id = ?').get(child.deviceId, child.parentId);
-    if (!row || !row.pin_hash) return reply.send({ valid: false });
-    return reply.send({ valid: verifySecret(pin, row.pin_hash) });
+    if (!child.deviceRow.pin_hash) return reply.send({ valid: false });
+    return reply.send({ valid: verifySecret(pin, child.deviceRow.pin_hash) });
   },
 );
 
@@ -835,8 +1504,9 @@ fastify.post(
   '/api/v1/child/guard/verify-unlock',
   { config: { rateLimit: { max: 8, timeWindow: '5 minutes' } } },
   async (request, reply) => {
-    const child = requireChild(request, reply);
+    const child = requireActiveChild(request, reply);
     if (!child) return;
+    const { deviceId } = child.payload;
     const code = String((request.body && request.body.code) || '').trim().toUpperCase();
     if (!code) return reply.send({ valid: false });
 
@@ -846,7 +1516,7 @@ fastify.post(
         SELECT id, expires_at_ms, used
         FROM emergency_unlock_codes
         WHERE device_id = ? AND code_hash = ? AND used = 0
-      `).get(child.deviceId, codeHash);
+      `).get(deviceId, codeHash);
       if (!row || row.expires_at_ms <= Date.now()) return false;
       db.prepare('UPDATE emergency_unlock_codes SET used = 1 WHERE id = ?').run(row.id);
       return true;
@@ -863,8 +1533,9 @@ fastify.post(
   '/api/v1/child/notifications',
   { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },
   async (request, reply) => {
-    const child = requireChild(request, reply);
+    const child = requireActiveChild(request, reply);
     if (!child) return;
+    const { deviceId, parentId } = child.payload;
     const body = request.body || {};
     const packageName = String(body.packageName || '').trim().slice(0, 120);
     const appLabel = String(body.appLabel || packageName || 'App').trim().slice(0, 60);
@@ -879,12 +1550,12 @@ fastify.post(
     const info = db.prepare(`
       INSERT INTO child_notifications (device_id, package_name, app_label, title, text_preview, posted_at_ms)
       VALUES (?, ?, ?, ?, ?, ?)
-    `).run(child.deviceId, packageName, appLabel, title, textPreview, postedAtMs);
+    `).run(deviceId, packageName, appLabel, title, textPreview, postedAtMs);
 
-    sendToParent(child.parentId, {
+    sendToParent(parentId, {
       type: 'notification.new',
       id: Number(info.lastInsertRowid),
-      deviceId: child.deviceId,
+      deviceId,
       packageName,
       appLabel,
       title,
@@ -897,10 +1568,10 @@ fastify.post(
 );
 
 fastify.get('/api/v1/devices/:id/notifications', async (request, reply) => {
-  const parent = requireParent(request, reply);
-  if (!parent) return;
+  const auth = requireParent(request, reply);
+  if (!auth) return;
   const deviceId = String(request.params.id || '');
-  const device = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, parent.sub);
+  const device = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, auth.userRow.id);
   if (!device) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
 
   const limit = Math.max(1, Math.min(100, Number((request.query && request.query.limit) || 50)));
@@ -926,10 +1597,10 @@ fastify.get('/api/v1/devices/:id/notifications', async (request, reply) => {
 });
 
 fastify.delete('/api/v1/devices/:id/notifications', async (request, reply) => {
-  const parent = requireParent(request, reply);
-  if (!parent) return;
+  const auth = requireParent(request, reply);
+  if (!auth) return;
   const deviceId = String(request.params.id || '');
-  const device = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, parent.sub);
+  const device = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, auth.userRow.id);
   if (!device) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
 
   db.prepare('DELETE FROM child_notifications WHERE device_id = ?').run(deviceId);
@@ -948,8 +1619,14 @@ fastify.get('/ws/signal', { websocket: true }, (socket, req) => {
   }
 
   if (payload.role === 'parent') {
-    const parentId = payload.sub;
-    addParentSocket(parentId, socket);
+    const auth = validateParentPayload(payload);
+    if (!auth) {
+      socket.close(4001, 'Unauthorized');
+      return;
+    }
+    const parentId = auth.userRow.id;
+    const entry = { socket, sessionId: auth.sessionId };
+    addParentSocket(parentId, entry);
 
     socket.on('message', (raw) => {
       try {
@@ -968,6 +1645,18 @@ fastify.get('/ws/signal', { websocket: true }, (socket, req) => {
         ]);
         if (!allowedTypes.has(msg.type)) return;
 
+        if (msg.type === 'stream.request' || msg.type === 'webrtc.offer') {
+          const freshParent = db.prepare('SELECT * FROM users WHERE id = ?').get(parentId);
+          if (!isUserEntitled(freshParent, Date.now())) {
+            socket.send(JSON.stringify({
+              type: 'stream.ended',
+              deviceId,
+              reason: 'Active trial or license required.',
+            }));
+            return;
+          }
+        }
+
         if (msg.type === 'location.interval') {
           const sec = Math.max(15, Math.min(900, Number(msg.intervalSec || 120)));
           db.prepare('UPDATE devices SET location_interval_sec = ? WHERE id = ?').run(sec, deviceId);
@@ -980,11 +1669,11 @@ fastify.get('/ws/signal', { websocket: true }, (socket, req) => {
       }
     });
 
-    socket.on('close', () => removeParentSocket(parentId, socket));
+    socket.on('close', () => removeParentSocket(parentId, entry));
     return;
   }
 
-  // Child device WebSocket connection
+  // Astha Bird WebSocket connection
   const { deviceId, parentId } = payload;
   const exists = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, parentId);
   if (!exists) {
@@ -1049,16 +1738,18 @@ fastify.get('/ws/signal', { websocket: true }, (socket, req) => {
   });
 });
 
-// Hourly retention cleanup to keep 80 GB SSD lean
+// Hourly retention cleanup to keep SSD lean
 setInterval(() => {
   try {
-    const cutoff = Date.now() - config.locationRetentionDays * 86_400_000;
-    const notifCutoff = Date.now() - 7 * 86_400_000;
+    const nowMs = Date.now();
+    const cutoff = nowMs - config.locationRetentionDays * 86_400_000;
+    const notifCutoff = nowMs - 7 * 86_400_000;
     db.prepare('DELETE FROM location_points WHERE recorded_at_ms < ?').run(cutoff);
     db.prepare('DELETE FROM child_notifications WHERE posted_at_ms < ?').run(notifCutoff);
-    db.prepare('DELETE FROM pairing_codes WHERE expires_at_ms < ?').run(Date.now());
-    db.prepare('DELETE FROM emergency_unlock_codes WHERE expires_at_ms < ?').run(Date.now());
-    db.prepare('DELETE FROM refresh_tokens WHERE expires_at_ms < ? OR revoked = 1').run(Date.now() - 86_400_000);
+    db.prepare('DELETE FROM pairing_codes WHERE expires_at_ms < ?').run(nowMs);
+    db.prepare('DELETE FROM emergency_unlock_codes WHERE expires_at_ms < ?').run(nowMs);
+    db.prepare('DELETE FROM email_otps WHERE expires_at_ms < ?').run(nowMs - 86_400_000);
+    db.prepare('DELETE FROM refresh_tokens WHERE expires_at_ms < ? OR revoked = 1').run(nowMs - 86_400_000);
   } catch (err) {
     fastify.log.error(err, 'Cleanup failed');
   }
@@ -1066,7 +1757,7 @@ setInterval(() => {
 
 fastify.listen({ port: config.port, host: config.host })
   .then(() => {
-    fastify.log.info(`Astha VPS listening on http://${config.host}:${config.port} (domain: ${config.publicDomain})`);
+    fastify.log.info(`Astha Nest & Bird VPS listening on http://${config.host}:${config.port} (domain: ${config.publicDomain})`);
   })
   .catch((err) => {
     fastify.log.error(err);

@@ -94,7 +94,7 @@ class LiveSessionService : Service() {
                     "Required camera or microphone permission is missing on the child device."
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                     err is android.app.ForegroundServiceStartNotAllowedException ->
-                    "Android paused background ${if (mode == "screen") "screen sharing" else "live access"} — open Astha Child once to resume."
+                    "Android paused background ${if (mode == "screen") "screen sharing" else "live access"} — open Astha Bird once to resume."
                 else -> "Could not start live check-in on the child device."
             }
         }

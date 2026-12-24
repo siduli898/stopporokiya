@@ -88,7 +88,7 @@ data class IceServersResponse(val iceServers: List<IceServerDto> = emptyList())
 
 @JsonClass(generateAdapter = true)
 data class AppUpdateDto(
-    val app: String = "child",
+    val app: String = "bird",
     val updateAvailable: Boolean = false,
     val latestVersionCode: Int = 1,
     val latestVersionName: String = "",
@@ -128,7 +128,7 @@ interface ChildApiService {
 
     @GET("api/v1/app/update")
     suspend fun checkAppUpdate(
-        @Query("app") app: String = "child",
+        @Query("app") app: String = "bird",
         @Query("versionCode") versionCode: Int,
     ): Response<AppUpdateDto>
 }

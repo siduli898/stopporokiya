@@ -90,6 +90,7 @@ fun LiveMapScreen(
     onSelectDevice: (String) -> Unit,
     locationHistory: List<LocationPoint>,
     safeZones: List<SafeZone>,
+    safeZonesUnavailable: Boolean = false,
     locationPingStatus: String?,
     historyRange: String,
     settings: AppSettings,
@@ -530,7 +531,14 @@ fun LiveMapScreen(
                     }
                 }
 
-                if (safeZones.isEmpty()) {
+                if (safeZonesUnavailable) {
+                    Text(
+                        text = "Safe Zones will appear automatically once your server is updated to the latest version.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 16.dp),
+                    )
+                } else if (safeZones.isEmpty()) {
                     Text(
                         text = "No safe zones yet. Tap Add to mark ${device.name}'s current location as Home or School.",
                         style = MaterialTheme.typography.bodyMedium,

@@ -31,6 +31,9 @@ class PreferencesStore(private val context: Context) {
         val REFRESH_TOKEN_ENC = stringPreferencesKey("refresh_token_enc")
         val LAST_PING_MS = longPreferencesKey("last_ping_ms")
         val LAST_SYNC_AT_MS = longPreferencesKey("last_sync_at_ms")
+        val EMAIL_VERIFIED = booleanPreferencesKey("email_verified")
+        val TRIAL_ELIGIBLE = booleanPreferencesKey("trial_eligible")
+        val SESSION_ID = stringPreferencesKey("session_id")
 
         val LICENSE_STATUS = stringPreferencesKey("license_status")
         val LICENSE_PLAN = stringPreferencesKey("license_plan")
@@ -55,6 +58,10 @@ class PreferencesStore(private val context: Context) {
             parentEmail = prefs[Keys.PARENT_EMAIL].orEmpty(),
             parentName = prefs[Keys.PARENT_NAME].orEmpty(),
             isAuthenticated = hasToken && prefs[Keys.VPS_BASE_URL].orEmpty().isNotEmpty(),
+            // Default to true for legacy sessions so existing users aren't blocked before backend sync
+            emailVerified = prefs[Keys.EMAIL_VERIFIED] ?: true,
+            trialEligible = prefs[Keys.TRIAL_ELIGIBLE] ?: true,
+            sessionId = prefs[Keys.SESSION_ID].orEmpty(),
             lastPingMs = prefs[Keys.LAST_PING_MS],
             lastSyncAtMs = prefs[Keys.LAST_SYNC_AT_MS] ?: 0L,
         )
@@ -115,6 +122,9 @@ class PreferencesStore(private val context: Context) {
         name: String,
         accessToken: String,
         refreshToken: String,
+        emailVerified: Boolean = true,
+        trialEligible: Boolean = true,
+        sessionId: String = "",
     ) {
         context.nirapodDataStore.edit { prefs ->
             prefs[Keys.VPS_BASE_URL] = vpsBaseUrl
@@ -122,14 +132,38 @@ class PreferencesStore(private val context: Context) {
             prefs[Keys.PARENT_NAME] = name
             prefs[Keys.ACCESS_TOKEN_ENC] = TokenCrypto.encrypt(accessToken)
             prefs[Keys.REFRESH_TOKEN_ENC] = TokenCrypto.encrypt(refreshToken)
+            prefs[Keys.EMAIL_VERIFIED] = emailVerified
+            prefs[Keys.TRIAL_ELIGIBLE] = trialEligible
+            prefs[Keys.SESSION_ID] = sessionId
             prefs[Keys.LAST_SYNC_AT_MS] = System.currentTimeMillis()
         }
     }
 
-    suspend fun saveTokens(accessToken: String, refreshToken: String) {
+    suspend fun saveTokens(
+        accessToken: String,
+        refreshToken: String,
+        sessionId: String? = null,
+        emailVerified: Boolean? = null,
+        trialEligible: Boolean? = null,
+    ) {
         context.nirapodDataStore.edit { prefs ->
             prefs[Keys.ACCESS_TOKEN_ENC] = TokenCrypto.encrypt(accessToken)
             prefs[Keys.REFRESH_TOKEN_ENC] = TokenCrypto.encrypt(refreshToken)
+            if (sessionId != null) prefs[Keys.SESSION_ID] = sessionId
+            if (emailVerified != null) prefs[Keys.EMAIL_VERIFIED] = emailVerified
+            if (trialEligible != null) prefs[Keys.TRIAL_ELIGIBLE] = trialEligible
+        }
+    }
+
+    suspend fun setEmailVerified(verified: Boolean) {
+        context.nirapodDataStore.edit { prefs ->
+            prefs[Keys.EMAIL_VERIFIED] = verified
+        }
+    }
+
+    suspend fun saveParentName(name: String) {
+        context.nirapodDataStore.edit { prefs ->
+            prefs[Keys.PARENT_NAME] = name
         }
     }
 
@@ -175,6 +209,9 @@ class PreferencesStore(private val context: Context) {
             prefs.remove(Keys.ACCESS_TOKEN_ENC)
             prefs.remove(Keys.REFRESH_TOKEN_ENC)
             prefs.remove(Keys.LAST_SYNC_AT_MS)
+            prefs.remove(Keys.EMAIL_VERIFIED)
+            prefs.remove(Keys.TRIAL_ELIGIBLE)
+            prefs.remove(Keys.SESSION_ID)
             prefs.remove(Keys.LICENSE_STATUS)
             prefs.remove(Keys.LICENSE_PLAN)
             prefs.remove(Keys.LICENSE_TRIAL_START)

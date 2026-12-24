@@ -65,11 +65,19 @@ import com.example.ui.components.rememberNirapodHaptics
 import com.example.ui.theme.ambientSageBackdrop
 import com.example.ui.viewmodel.AuthFormState
 
+import androidx.compose.material3.TextButton
+import com.example.ui.viewmodel.ResetPasswordUiState
+
 @Composable
 fun AuthOnboardingScreen(
     formState: AuthFormState,
+    resetState: ResetPasswordUiState,
     onSignIn: (email: String, password: String) -> Unit,
     onRegister: (name: String, email: String, password: String) -> Unit,
+    onOpenForgotPassword: (email: String) -> Unit,
+    onDismissForgotPassword: () -> Unit,
+    onRequestPasswordReset: (email: String) -> Unit,
+    onConfirmPasswordReset: (code: String, newPassword: String) -> Unit,
 ) {
     val haptics = rememberNirapodHaptics()
     var isRegisterMode by remember { mutableStateOf(false) }
@@ -235,7 +243,7 @@ fun AuthOnboardingScreen(
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
-                    label = { Text(stringResource(R.string.label_password)) },
+                    label = { Text(if (isRegisterMode) "Password (8+ characters)" else stringResource(R.string.label_password)) },
                     leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
                     trailingIcon = {
                         IconButton(onClick = { showPassword = !showPassword }) {
@@ -253,6 +261,25 @@ fun AuthOnboardingScreen(
                         .testTag("auth_password_input"),
                     shape = MaterialTheme.shapes.medium,
                 )
+
+                AnimatedVisibility(visible = !isRegisterMode) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(
+                            onClick = {
+                                haptics.tap()
+                                onOpenForgotPassword(email)
+                            },
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("forgot_password_button"),
+                        ) {
+                            Text("Forgot password?")
+                        }
+                    }
+                }
 
                 if (formState.errorMessage != null) {
                     Spacer(Modifier.height(10.dp))
@@ -300,7 +327,7 @@ fun AuthOnboardingScreen(
 
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "New accounts include a 3-day free trial before requiring a license key.",
+                    text = "New accounts verify a trusted email to unlock a one-time 3-day free trial per device.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -311,4 +338,11 @@ fun AuthOnboardingScreen(
             Spacer(Modifier.height(12.dp))
         }
     }
+
+    ForgotPasswordDialog(
+        state = resetState,
+        onDismiss = onDismissForgotPassword,
+        onRequestCode = onRequestPasswordReset,
+        onConfirmReset = onConfirmPasswordReset,
+    )
 }

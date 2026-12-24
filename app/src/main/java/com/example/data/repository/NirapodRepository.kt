@@ -1,14 +1,19 @@
 package com.example.data.repository
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Build
+import android.provider.Settings
 import com.example.core.util.Formatters
 import com.example.data.local.ActivityEventEntity
 import com.example.data.local.AppDatabase
 import com.example.data.local.DeviceEntity
 import com.example.data.local.LocationPointEntity
 import com.example.data.local.PreferencesStore
+import com.example.data.model.ActiveSession
 import com.example.data.model.ActivityEvent
 import com.example.data.model.AppSettings
+import com.example.data.model.AppUpdateInfo
 import com.example.data.model.AuthSession
 import com.example.data.model.ChildDevice
 import com.example.data.model.ChildNotification
@@ -18,24 +23,31 @@ import com.example.data.model.IceServerConfig
 import com.example.data.model.LicenseInfo
 import com.example.data.model.LicenseStatus
 import com.example.data.model.LocationPoint
-import com.example.data.model.AppUpdateInfo
 import com.example.data.model.PairingCode
 import com.example.data.model.SafeZone
 import com.example.data.model.UiResult
 import com.example.data.remote.ActivateLicenseRequest
+import com.example.data.remote.ChangePasswordRequest
 import com.example.data.remote.ChildDeviceDto
 import com.example.data.remote.CreateSafeZoneRequest
+import com.example.data.remote.DeleteAccountRequest
+import com.example.data.remote.ForgotPasswordRequest
 import com.example.data.remote.GuardPinRequest
 import com.example.data.remote.GuardToggleRequest
 import com.example.data.remote.LicenseDto
 import com.example.data.remote.LoginRequest
+import com.example.data.remote.LogoutOthersRequest
 import com.example.data.remote.RefreshRequest
 import com.example.data.remote.RegisterRequest
+import com.example.data.remote.ResetPasswordRequest
 import com.example.data.remote.SafeZoneDto
 import com.example.data.remote.SignalEvent
+import com.example.data.remote.UpdateProfileRequest
 import com.example.data.remote.UpdateSafeZoneRequest
+import com.example.data.remote.VerifyEmailRequest
 import com.example.data.remote.VpsClientFactory
 import com.example.data.webrtc.WebRtcSessionManager
+import java.security.MessageDigest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -51,7 +63,7 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 
 class NirapodRepository(
-    context: Context,
+    private val context: Context,
 ) {
     private val db = AppDatabase.getInstance(context)
     val prefs = PreferencesStore(context)
@@ -200,13 +212,30 @@ class NirapodRepository(
         }
     }
 
-    suspend fun login(rawUrl: String, email: String, password: String): UiResult<Unit> =
+    private fun deviceLabel(): String {
+        val mfg = Build.MANUFACTURER.orEmpty().trim().replaceFirstChar { it.uppercase() }
+        val model = Build.MODEL.orEmpty().trim()
+        return listOf(mfg, model).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "Astha Nest Device" }
+    }
+
+    @SuppressLint("HardwareIds")
+    private fun deviceFingerprint(): String? {
+        val androidId = runCatching {
+            Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+        }.getOrNull().orEmpty().trim()
+        if (androidId.length < 4) return null
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("astha_nest_trial_v1:$androidId".toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    suspend fun login(rawUrl: String, email: String, password: String): UiResult<Boolean> =
         withContext(Dispatchers.IO) {
             val normalized = Formatters.normalizeVpsUrl(rawUrl)
-                ?: return@withContext UiResult.Error("Enter a valid HTTPS server URL first.")
+                ?: return@withContext UiResult.Error("Service connection is unavailable.")
             runCatching {
                 val service = clientFactory.getService(normalized)
-                val response = service.login(LoginRequest(email.trim(), password))
+                val response = service.login(LoginRequest(email.trim(), password, deviceLabel()))
                 if (response.isSuccessful && response.body() != null) {
                     val body = response.body()!!
                     prefs.saveAuth(
@@ -215,11 +244,16 @@ class NirapodRepository(
                         name = body.parentName,
                         accessToken = body.accessToken,
                         refreshToken = body.refreshToken,
+                        emailVerified = body.emailVerified,
+                        trialEligible = body.trialEligible,
+                        sessionId = body.sessionId,
                     )
                     body.license?.let { prefs.saveLicense(it.toDomain()) }
-                    signaling.connect(normalized, body.accessToken)
-                    refreshDevices()
-                    UiResult.Success(Unit)
+                    if (body.emailVerified) {
+                        signaling.connect(normalized, body.accessToken)
+                        refreshDevices()
+                    }
+                    UiResult.Success(body.emailVerified)
                 } else {
                     UiResult.Error(
                         clientFactory.parseError(response.errorBody()?.string(), "Invalid email or password."),
@@ -231,13 +265,21 @@ class NirapodRepository(
             }
         }
 
-    suspend fun register(rawUrl: String, name: String, email: String, password: String): UiResult<Unit> =
+    suspend fun register(rawUrl: String, name: String, email: String, password: String): UiResult<Pair<Boolean, Boolean>> =
         withContext(Dispatchers.IO) {
             val normalized = Formatters.normalizeVpsUrl(rawUrl)
-                ?: return@withContext UiResult.Error("Enter a valid HTTPS server URL first.")
+                ?: return@withContext UiResult.Error("Service connection is unavailable.")
             runCatching {
                 val service = clientFactory.getService(normalized)
-                val response = service.register(RegisterRequest(name.trim(), email.trim(), password))
+                val response = service.register(
+                    RegisterRequest(
+                        name = name.trim(),
+                        email = email.trim(),
+                        password = password,
+                        deviceFingerprint = deviceFingerprint(),
+                        deviceLabel = deviceLabel(),
+                    ),
+                )
                 if (response.isSuccessful && response.body() != null) {
                     val body = response.body()!!
                     prefs.saveAuth(
@@ -246,10 +288,15 @@ class NirapodRepository(
                         name = body.parentName,
                         accessToken = body.accessToken,
                         refreshToken = body.refreshToken,
+                        emailVerified = body.emailVerified,
+                        trialEligible = body.trialEligible,
+                        sessionId = body.sessionId,
                     )
                     body.license?.let { prefs.saveLicense(it.toDomain()) }
-                    signaling.connect(normalized, body.accessToken)
-                    UiResult.Success(Unit)
+                    if (body.emailVerified) {
+                        signaling.connect(normalized, body.accessToken)
+                    }
+                    UiResult.Success(body.emailVerified to body.verificationSent)
                 } else {
                     UiResult.Error(
                         clientFactory.parseError(response.errorBody()?.string(), "Could not create account."),
@@ -260,6 +307,241 @@ class NirapodRepository(
                 UiResult.Error(friendlyNetworkError(ex))
             }
         }
+
+    suspend fun verifyEmailOtp(code: String): UiResult<Boolean> = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+        runCatching {
+            val response = clientFactory.getService(url)
+                .verifyEmail(VerifyEmailRequest(code.trim(), deviceFingerprint()))
+            if (response.isSuccessful && response.body() != null) {
+                val body = response.body()!!
+                prefs.setEmailVerified(body.emailVerified)
+                body.license?.let { prefs.saveLicense(it.toDomain()) }
+                val token = prefs.getAccessToken()
+                if (token.isNotEmpty()) {
+                    signaling.connect(url, token)
+                    refreshDevices()
+                }
+                UiResult.Success(body.trialGranted)
+            } else {
+                UiResult.Error(
+                    clientFactory.parseError(response.errorBody()?.string(), "Incorrect or expired verification code."),
+                    response.code(),
+                )
+            }
+        }.getOrElse { ex ->
+            UiResult.Error(friendlyNetworkError(ex))
+        }
+    }
+
+    suspend fun resendVerificationOtp(): UiResult<String> = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+        runCatching {
+            val response = clientFactory.getService(url).resendVerification()
+            if (response.isSuccessful && response.body() != null) {
+                UiResult.Success(
+                    response.body()!!.message ?: "Verification code requested.",
+                )
+            } else {
+                UiResult.Error(
+                    clientFactory.parseError(response.errorBody()?.string(), "Could not resend code."),
+                    response.code(),
+                )
+            }
+        }.getOrElse { ex ->
+            UiResult.Error(friendlyNetworkError(ex))
+        }
+    }
+
+    suspend fun requestPasswordReset(rawUrl: String, email: String): UiResult<String> = withContext(Dispatchers.IO) {
+        val normalized = Formatters.normalizeVpsUrl(rawUrl)
+            ?: return@withContext UiResult.Error("Service connection is unavailable.")
+        runCatching {
+            val response = clientFactory.getUnauthenticatedService(normalized)
+                .forgotPassword(ForgotPasswordRequest(email.trim()))
+            if (response.isSuccessful && response.body() != null) {
+                UiResult.Success(
+                    response.body()!!.message ?: "If an account exists, a 6-digit reset code was sent.",
+                )
+            } else {
+                UiResult.Error(
+                    clientFactory.parseError(response.errorBody()?.string(), "Could not request password reset."),
+                    response.code(),
+                )
+            }
+        }.getOrElse { ex ->
+            UiResult.Error(friendlyNetworkError(ex))
+        }
+    }
+
+    suspend fun confirmPasswordReset(
+        rawUrl: String,
+        email: String,
+        code: String,
+        newPassword: String,
+    ): UiResult<String> = withContext(Dispatchers.IO) {
+        val normalized = Formatters.normalizeVpsUrl(rawUrl)
+            ?: return@withContext UiResult.Error("Service connection is unavailable.")
+        runCatching {
+            val response = clientFactory.getUnauthenticatedService(normalized)
+                .resetPassword(ResetPasswordRequest(email.trim(), code.trim(), newPassword))
+            if (response.isSuccessful && response.body() != null) {
+                UiResult.Success(response.body()!!.message ?: "Password updated. Sign in with your new password.")
+            } else {
+                UiResult.Error(
+                    clientFactory.parseError(response.errorBody()?.string(), "Invalid or expired reset code."),
+                    response.code(),
+                )
+            }
+        }.getOrElse { ex ->
+            UiResult.Error(friendlyNetworkError(ex))
+        }
+    }
+
+    suspend fun fetchActiveSessions(): UiResult<List<ActiveSession>> = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+        runCatching {
+            val response = clientFactory.getService(url).getSessions()
+            if (response.isSuccessful && response.body() != null) {
+                UiResult.Success(
+                    response.body()!!.map {
+                        ActiveSession(
+                            sessionId = it.sessionId,
+                            deviceLabel = it.deviceLabel,
+                            createdAtMs = it.createdAtMs,
+                            lastUsedAtMs = it.lastUsedAtMs,
+                            expiresAtMs = it.expiresAtMs,
+                            isCurrent = it.isCurrent,
+                        )
+                    },
+                )
+            } else {
+                UiResult.Error(
+                    clientFactory.parseError(response.errorBody()?.string(), "Could not load active sessions."),
+                    response.code(),
+                )
+            }
+        }.getOrElse { ex ->
+            UiResult.Error(friendlyNetworkError(ex))
+        }
+    }
+
+    suspend fun revokeSession(sessionId: String): UiResult<Unit> = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+        runCatching {
+            val response = clientFactory.getService(url).revokeSession(sessionId)
+            if (response.isSuccessful) UiResult.Success(Unit)
+            else UiResult.Error(
+                clientFactory.parseError(response.errorBody()?.string(), "Could not sign out that device."),
+                response.code(),
+            )
+        }.getOrElse { ex ->
+            UiResult.Error(friendlyNetworkError(ex))
+        }
+    }
+
+    suspend fun logoutOtherSessions(): UiResult<Unit> = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+        runCatching {
+            val response = clientFactory.getService(url).logoutOthers(LogoutOthersRequest(deviceLabel()))
+            if (response.isSuccessful && response.body() != null) {
+                val body = response.body()!!
+                prefs.saveTokens(
+                    accessToken = body.accessToken,
+                    refreshToken = body.refreshToken,
+                    sessionId = body.sessionId,
+                    emailVerified = body.emailVerified,
+                    trialEligible = body.trialEligible,
+                )
+                body.license?.let { prefs.saveLicense(it.toDomain()) }
+                signaling.connect(url, body.accessToken)
+                UiResult.Success(Unit)
+            } else {
+                UiResult.Error(
+                    clientFactory.parseError(response.errorBody()?.string(), "Could not sign out other devices."),
+                    response.code(),
+                )
+            }
+        }.getOrElse { ex ->
+            UiResult.Error(friendlyNetworkError(ex))
+        }
+    }
+
+    suspend fun updateProfileName(newName: String): UiResult<String> = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+        runCatching {
+            val response = clientFactory.getService(url).updateProfile(UpdateProfileRequest(newName.trim()))
+            if (response.isSuccessful && response.body() != null) {
+                val saved = response.body()!!.name.ifBlank { newName.trim() }
+                prefs.saveParentName(saved)
+                UiResult.Success(saved)
+            } else {
+                UiResult.Error(
+                    clientFactory.parseError(response.errorBody()?.string(), "Could not update profile name."),
+                    response.code(),
+                )
+            }
+        }.getOrElse { ex ->
+            UiResult.Error(friendlyNetworkError(ex))
+        }
+    }
+
+    suspend fun changePassword(currentPassword: String, newPassword: String): UiResult<Unit> =
+        withContext(Dispatchers.IO) {
+            val url = prefs.getVpsUrl()
+            if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+            runCatching {
+                val response = clientFactory.getService(url)
+                    .changePassword(ChangePasswordRequest(currentPassword, newPassword, deviceLabel()))
+                if (response.isSuccessful && response.body() != null) {
+                    val body = response.body()!!
+                    prefs.saveTokens(
+                        accessToken = body.accessToken,
+                        refreshToken = body.refreshToken,
+                        sessionId = body.sessionId,
+                        emailVerified = body.emailVerified,
+                        trialEligible = body.trialEligible,
+                    )
+                    signaling.connect(url, body.accessToken)
+                    UiResult.Success(Unit)
+                } else {
+                    UiResult.Error(
+                        clientFactory.parseError(response.errorBody()?.string(), "Could not change password."),
+                        response.code(),
+                    )
+                }
+            }.getOrElse { ex ->
+                UiResult.Error(friendlyNetworkError(ex))
+            }
+        }
+
+    suspend fun deleteAccount(currentPassword: String): UiResult<Unit> = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+        runCatching {
+            val response = clientFactory.getService(url).deleteAccount(DeleteAccountRequest(currentPassword))
+            if (response.isSuccessful) {
+                webRtc.releaseSession()
+                signaling.disconnect()
+                clearLocalCache()
+                prefs.clearSession(keepServerUrl = true)
+                UiResult.Success(Unit)
+            } else {
+                UiResult.Error(
+                    clientFactory.parseError(response.errorBody()?.string(), "Could not delete account."),
+                    response.code(),
+                )
+            }
+        }.getOrElse { ex ->
+            UiResult.Error(friendlyNetworkError(ex))
+        }
+    }
 
     suspend fun refreshDevices(): UiResult<List<ChildDevice>> = withContext(Dispatchers.IO) {
         val url = prefs.getVpsUrl()
@@ -642,7 +924,7 @@ class NirapodRepository(
             if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
             runCatching {
                 val response = clientFactory.getUnauthenticatedService(url)
-                    .checkAppUpdate(app = "parent", versionCode = currentVersionCode)
+                    .checkAppUpdate(app = "nest", versionCode = currentVersionCode)
                 if (response.isSuccessful && response.body() != null) {
                     val body = response.body()!!
                     UiResult.Success(
@@ -676,10 +958,16 @@ class NirapodRepository(
         if (currentRefresh.isBlank()) return@withLock null
         runCatching {
             val response = clientFactory.getUnauthenticatedService(baseUrl)
-                .refresh(RefreshRequest(currentRefresh))
+                .refresh(RefreshRequest(currentRefresh, deviceLabel()))
             if (response.isSuccessful && response.body() != null) {
                 val body = response.body()!!
-                prefs.saveTokens(body.accessToken, body.refreshToken)
+                prefs.saveTokens(
+                    accessToken = body.accessToken,
+                    refreshToken = body.refreshToken,
+                    sessionId = body.sessionId,
+                    emailVerified = body.emailVerified,
+                    trialEligible = body.trialEligible,
+                )
                 body.license?.let { prefs.saveLicense(it.toDomain()) }
                 val cleanUrl = baseUrl.trimEnd('/')
                 signaling.connect(cleanUrl, body.accessToken)

@@ -170,7 +170,7 @@ fun PairingScreen(
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.astha_child_mark),
-                    contentDescription = "Astha Child logo",
+                    contentDescription = "Astha Bird logo",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
@@ -178,12 +178,12 @@ fun PairingScreen(
                 )
             }
             Text(
-                text = "Astha Child",
+                text = "Astha Bird",
                 style = MaterialTheme.typography.headlineLarge,
                 color = MaterialTheme.colorScheme.onBackground,
             )
             Text(
-                text = "Pair this phone with your parent's Astha Parent app using a 6-digit code or QR scan.",
+                text = "Pair this phone with your parent's Astha Nest app using a 6-digit code or QR scan.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -342,7 +342,7 @@ fun MinimalHomeScreen(
                     Box(contentAlignment = Alignment.Center) {
                         Image(
                             painter = painterResource(id = R.drawable.astha_child_mark),
-                            contentDescription = "Astha Child active",
+                            contentDescription = "Astha Bird active",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .fillMaxSize()
@@ -361,7 +361,7 @@ fun MinimalHomeScreen(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = pairing.deviceName.ifBlank { "Astha Child" },
+                text = pairing.deviceName.ifBlank { "Astha Bird" },
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -766,7 +766,7 @@ fun ProtectedSettingsScreen(
             ChecklistRow(
                 icon = Icons.Outlined.AdminPanelSettings,
                 title = "Anti-Uninstall Device Admin",
-                subtitle = "Helps guard Astha Child from unauthorized removal.",
+                subtitle = "Helps guard Astha Bird from unauthorized removal.",
                 granted = perms.deviceAdminActive,
                 onClick = {
                     haptics.tap()
@@ -873,7 +873,7 @@ fun ProtectedSettingsScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "Astha Child v${BuildConfig.VERSION_NAME}",
+                            text = "Astha Bird v${BuildConfig.VERSION_NAME}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -958,11 +958,11 @@ fun ProtectedSettingsScreen(
     if (updateState.showDialog && info != null && info.apkUrl != null) {
         AlertDialog(
             onDismissRequest = onDismissUpdateDialog,
-            title = { Text("Astha Child ${info.latestVersionName} available") },
+            title = { Text("Astha Bird ${info.latestVersionName} available") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = info.releaseNotes.ifBlank { "A newer version of Astha Child is ready to download." },
+                        text = info.releaseNotes.ifBlank { "A newer version of Astha Bird is ready to download." },
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     if (!info.sha256.isNullOrBlank()) {

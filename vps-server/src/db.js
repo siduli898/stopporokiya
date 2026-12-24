@@ -2,6 +2,15 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
+import { canonicalizeEmail, sha256Hex } from './security.js';
+
+function addColumnIfMissing(db, table, columnDef) {
+  const columnName = columnDef.split(/\s+/)[0];
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some((c) => c.name === columnName)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${columnDef}`);
+  }
+}
 
 export function openDatabase(dbPath = config.databasePath) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -31,6 +40,30 @@ export function openDatabase(dbPath = config.databasePath) {
       revoked INTEGER NOT NULL DEFAULT 0,
       created_at_ms INTEGER NOT NULL,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS email_otps (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      email TEXT NOT NULL,
+      purpose TEXT NOT NULL,
+      code_hash TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      expires_at_ms INTEGER NOT NULL,
+      used INTEGER NOT NULL DEFAULT 0,
+      created_at_ms INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_email_otps_user_purpose
+      ON email_otps(user_id, purpose, created_at_ms DESC);
+
+    CREATE TABLE IF NOT EXISTS trial_claims (
+      id TEXT PRIMARY KEY,
+      claim_type TEXT NOT NULL,
+      claim_hash TEXT NOT NULL UNIQUE,
+      user_id TEXT,
+      created_at_ms INTEGER NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS devices (
@@ -142,6 +175,34 @@ export function openDatabase(dbPath = config.databasePath) {
       ON safe_zones(device_id);
   `);
 
+  // Idempotent schema migrations for existing VPS databases (zero data loss)
+  addColumnIfMissing(db, 'users', 'canonical_email TEXT');
+  addColumnIfMissing(db, 'users', 'email_verified INTEGER NOT NULL DEFAULT 1');
+  addColumnIfMissing(db, 'users', 'email_verified_at_ms INTEGER');
+  addColumnIfMissing(db, 'users', 'token_version INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'users', 'failed_login_count INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'users', 'locked_until_ms INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'users', 'signup_device_hash TEXT');
+  addColumnIfMissing(db, 'users', "role TEXT NOT NULL DEFAULT 'parent'");
+
+  addColumnIfMissing(db, 'refresh_tokens', 'session_id TEXT');
+  addColumnIfMissing(db, 'refresh_tokens', "device_label TEXT NOT NULL DEFAULT 'Astha Nest Device'");
+  addColumnIfMissing(db, 'refresh_tokens', 'user_agent TEXT');
+  addColumnIfMissing(db, 'refresh_tokens', 'last_used_at_ms INTEGER NOT NULL DEFAULT 0');
+
+  // Backfill canonical_email and trial_claims for legacy accounts
+  const unmigrated = db.prepare('SELECT id, email, created_at_ms, canonical_email FROM users WHERE canonical_email IS NULL OR canonical_email = ""').all();
+  const updateCanonical = db.prepare('UPDATE users SET canonical_email = ? WHERE id = ?');
+  const insertClaim = db.prepare(`
+    INSERT OR IGNORE INTO trial_claims (id, claim_type, claim_hash, user_id, created_at_ms)
+    VALUES (?, 'email', ?, ?, ?)
+  `);
+  for (const row of unmigrated) {
+    const canon = canonicalizeEmail(row.email);
+    updateCanonical.run(canon, row.id);
+    insertClaim.run(`legacy-email-${row.id}`, sha256Hex(`email:${canon}`), row.id, row.created_at_ms || Date.now());
+  }
+
   return db;
 }
 
@@ -160,11 +221,19 @@ export function buildSafeZoneDto(row) {
   };
 }
 
+export function isUserEntitled(userRow, nowMs = Date.now()) {
+  if (!userRow) return false;
+  if (config.requireEmailVerification && !userRow.email_verified) return false;
+  return userRow.license_expires_at_ms > nowMs;
+}
+
 export function buildLicenseDto(userRow, nowMs = Date.now()) {
   const isExpired = userRow.license_expires_at_ms <= nowMs;
   const hasPaidKey = Boolean(userRow.masked_license_key);
   let status = 'UNKNOWN';
-  if (isExpired) {
+  if (config.requireEmailVerification && !userRow.email_verified) {
+    status = 'UNKNOWN';
+  } else if (isExpired) {
     status = 'EXPIRED';
   } else if (hasPaidKey) {
     status = 'LICENSE_ACTIVE';

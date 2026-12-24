@@ -1,6 +1,6 @@
 {
-  "name": "Astha Parent",
-  "description": "Calm porcelain-ceramic family safety companion for live location, safe zones, on-demand screen, camera, and audio check-ins, child PIN guard, and self-hosted updates.",
+  "name": "Astha Nest",
+  "description": "Calm porcelain-ceramic family safety companion for live location, safe zones, on-demand screen, camera, and audio check-ins, Astha Bird PIN guard, and self-hosted updates.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

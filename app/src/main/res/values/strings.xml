@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Astha Parent</string>
+    <string name="app_name">Astha Nest</string>
     <string name="app_subtitle">Family Safety</string>
 
     <!-- Navigation -->
@@ -21,7 +21,7 @@
     <!-- Dashboard -->
     <string name="action_pair_device">Pair Child Device</string>
     <string name="empty_devices_title">No child device paired yet</string>
-    <string name="empty_devices_body">Generate a 6-digit pairing code and enter it inside the Astha Child app to link devices securely.</string>
+    <string name="empty_devices_body">Generate a 6-digit pairing code and enter it inside the Astha Bird app to link devices securely.</string>
     <string name="action_screen">Screen</string>
     <string name="action_camera">Camera</string>
     <string name="action_audio">Audio</string>
@@ -29,7 +29,7 @@
 
     <!-- Pairing -->
     <string name="pairing_title">Pair a Child Device</string>
-    <string name="pairing_subtitle">Enter this 6-digit code or scan the QR in the Astha Child app before it expires.</string>
+    <string name="pairing_subtitle">Enter this 6-digit code or scan the QR in the Astha Bird app before it expires.</string>
     <string name="action_generate_code">Generate New Code</string>
     <string name="action_copy_code">Copy Code</string>
     <string name="action_share_code">Share</string>
@@ -60,7 +60,7 @@
     <!-- Account, License & Updates -->
     <string name="license_title">Trial &amp; License</string>
     <string name="label_license_key">License Key</string>
-    <string name="hint_license_key">NRPD-XXXX-XXXX-XXXX</string>
+    <string name="hint_license_key">ASTH-XXXX-XXXX-XXXX</string>
     <string name="action_activate_license">Activate Key</string>
     <string name="action_check_updates">Check for Updates</string>
     <string name="action_sign_out">Sign Out</string>

@@ -65,6 +65,7 @@ import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.LiveMapScreen
 import com.example.ui.screens.LiveSessionScreen
 import com.example.ui.screens.PairingSheet
+import com.example.ui.screens.VerifyEmailScreen
 import com.example.ui.theme.NirapodTheme
 import com.example.ui.viewmodel.MainViewModel
 
@@ -122,8 +123,12 @@ private fun NirapodParentApp(
     val guardState by viewModel.guardState.collectAsStateWithLifecycle()
     val childNotifications by viewModel.childNotifications.collectAsStateWithLifecycle()
     val safeZones by viewModel.safeZones.collectAsStateWithLifecycle()
+    val safeZonesUnavailable by viewModel.safeZonesUnavailable.collectAsStateWithLifecycle()
     val locationPingStatus by viewModel.locationPingStatus.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val accountSecurity by viewModel.accountSecurity.collectAsStateWithLifecycle()
+    val resetPasswordState by viewModel.resetPasswordState.collectAsStateWithLifecycle()
+    val verifyEmailState by viewModel.verifyEmailState.collectAsStateWithLifecycle()
 
     val haptics = rememberNirapodHaptics()
     val navContextForToast = LocalContext.current
@@ -162,8 +167,24 @@ private fun NirapodParentApp(
     if (!authSession.isAuthenticated) {
         AuthOnboardingScreen(
             formState = authForm,
+            resetState = resetPasswordState,
             onSignIn = viewModel::signIn,
             onRegister = viewModel::register,
+            onOpenForgotPassword = viewModel::openForgotPassword,
+            onDismissForgotPassword = viewModel::dismissForgotPassword,
+            onRequestPasswordReset = viewModel::requestPasswordReset,
+            onConfirmPasswordReset = viewModel::confirmPasswordReset,
+        )
+        return
+    }
+
+    if (!authSession.emailVerified) {
+        VerifyEmailScreen(
+            email = authSession.parentEmail,
+            state = verifyEmailState,
+            onVerify = viewModel::verifyEmailOtp,
+            onResend = viewModel::resendVerificationOtp,
+            onSignOut = viewModel::signOut,
         )
         return
     }
@@ -314,6 +335,7 @@ private fun NirapodParentApp(
                                 onSelectDevice = viewModel::selectDevice,
                                 locationHistory = locationHistory,
                                 safeZones = safeZones,
+                                safeZonesUnavailable = safeZonesUnavailable,
                                 locationPingStatus = locationPingStatus,
                                 historyRange = historyRange,
                                 settings = settings,
@@ -350,11 +372,18 @@ private fun NirapodParentApp(
                                 licenseInfo = licenseInfo,
                                 licenseUiState = licenseUiState,
                                 updateState = updateState,
+                                securityState = accountSecurity,
                                 settings = settings,
                                 onRefreshLicense = viewModel::refreshLicense,
                                 onActivateLicense = viewModel::activateLicense,
                                 onCheckForUpdates = viewModel::checkForUpdates,
                                 onDismissUpdateDialog = viewModel::dismissUpdateDialog,
+                                onLoadSessions = viewModel::loadActiveSessions,
+                                onRevokeSession = viewModel::revokeSession,
+                                onLogoutOtherSessions = viewModel::logoutOtherSessions,
+                                onUpdateProfileName = viewModel::updateProfileName,
+                                onChangePassword = viewModel::changePassword,
+                                onDeleteAccount = viewModel::deleteAccount,
                                 onUpdateQuality = viewModel::updateQualityDefault,
                                 onUpdateAutoStop = viewModel::updateAutoStopMinutes,
                                 onToggleNotifyBattery = viewModel::toggleNotifyBatteryLow,

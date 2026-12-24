@@ -80,7 +80,7 @@ if (command === 'generate') {
 } else if (command === 'revoke') {
   const key = String(args.key || '').trim().toUpperCase();
   if (!key) {
-    console.error('Usage: npm run license:revoke -- --key=NRPD-XXXX-XXXX-XXXX');
+    console.error('Usage: npm run license:revoke -- --key=ASTH-XXXX-XXXX-XXXX');
     process.exit(1);
   }
   const info = db.prepare('UPDATE license_keys SET revoked = 1 WHERE key_hash = ?').run(sha256Hex(key));

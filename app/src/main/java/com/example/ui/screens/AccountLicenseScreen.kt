@@ -21,7 +21,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.BatterySaver
 import androidx.compose.material.icons.outlined.CleaningServices
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.LockReset
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -67,6 +71,7 @@ import com.example.ui.components.SoftSurfaceCard
 import com.example.ui.components.rememberNirapodHaptics
 import com.example.ui.theme.TabularNumericStyle
 import com.example.ui.theme.ambientSageBackdrop
+import com.example.ui.viewmodel.AccountSecurityUiState
 import com.example.ui.viewmodel.LicenseUiState
 import com.example.ui.viewmodel.UpdateUiState
 
@@ -77,11 +82,18 @@ fun AccountLicenseScreen(
     licenseInfo: LicenseInfo,
     licenseUiState: LicenseUiState,
     updateState: UpdateUiState,
+    securityState: AccountSecurityUiState,
     settings: AppSettings,
     onRefreshLicense: () -> Unit,
     onActivateLicense: (String) -> Unit,
     onCheckForUpdates: () -> Unit,
     onDismissUpdateDialog: () -> Unit,
+    onLoadSessions: () -> Unit,
+    onRevokeSession: (String) -> Unit,
+    onLogoutOtherSessions: () -> Unit,
+    onUpdateProfileName: (String, () -> Unit) -> Unit,
+    onChangePassword: (String, String, () -> Unit) -> Unit,
+    onDeleteAccount: (String, () -> Unit) -> Unit,
     onUpdateQuality: (VideoQualityPreset) -> Unit,
     onUpdateAutoStop: (Int) -> Unit,
     onToggleNotifyBattery: (Boolean) -> Unit,
@@ -92,6 +104,13 @@ fun AccountLicenseScreen(
     val context = LocalContext.current
     val haptics = rememberNirapodHaptics()
     var keyInput by remember { mutableStateOf("") }
+    var showEditNameDialog by remember { mutableStateOf(false) }
+    var showChangePasswordDialog by remember { mutableStateOf(false) }
+    var showDeleteAccountDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        onLoadSessions()
+    }
 
     LaunchedEffect(licenseUiState.feedbackMessage, licenseUiState.isError, licenseUiState.isActivating) {
         if (!licenseUiState.isActivating &&
@@ -155,13 +174,184 @@ fun AccountLicenseScreen(
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
-                        text = if (connectionState == ConnectionState.CONNECTED) {
-                            "Private, encrypted connection active"
-                        } else {
-                            "Private, encrypted sync"
+                        text = buildString {
+                            append(if (authSession.emailVerified) "Email verified" else "Email unverified")
+                            append(" • ")
+                            append(
+                                if (connectionState == ConnectionState.CONNECTED) {
+                                    "Encrypted sync active"
+                                } else {
+                                    "Private, encrypted sync"
+                                },
+                            )
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            haptics.tap()
+                            showEditNameDialog = true
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("edit_profile_button"),
+                        shape = MaterialTheme.shapes.medium,
+                    ) {
+                        Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Edit Name", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            haptics.tap()
+                            showChangePasswordDialog = true
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("change_password_button"),
+                        shape = MaterialTheme.shapes.medium,
+                    ) {
+                        Icon(Icons.Outlined.LockReset, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Password", maxLines = 1)
+                    }
+                }
+            }
+
+            // Active Sessions & Logout Other Devices
+            SoftSurfaceCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Devices,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Active Sessions",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = if (securityState.sessionsUnavailable) {
+                                "Update server to view all signed-in devices."
+                            } else {
+                                "${securityState.sessions.size.coerceAtLeast(1)} signed-in device(s)"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            haptics.tap()
+                            onLoadSessions()
+                        },
+                        enabled = !securityState.isLoadingSessions,
+                        modifier = Modifier.testTag("refresh_sessions_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = "Refresh active sessions",
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+
+                if (securityState.sessions.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        securityState.sessions.forEach { session ->
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = if (session.isCurrent) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (session.isCurrent) "${session.deviceLabel} (This phone)" else session.deviceLabel,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        Text(
+                                            text = "Active ${Formatters.formatRelativeTime(session.lastUsedAtMs)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    if (!session.isCurrent) {
+                                        IconButton(
+                                            onClick = {
+                                                haptics.reject()
+                                                onRevokeSession(session.sessionId)
+                                            },
+                                            enabled = !securityState.isBusy,
+                                            modifier = Modifier.testTag("revoke_session_${session.sessionId}"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Outlined.Logout,
+                                                contentDescription = "Sign out device",
+                                                tint = MaterialTheme.colorScheme.error,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!securityState.sessionsUnavailable) {
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedButton(
+                        onClick = {
+                            haptics.reject()
+                            onLogoutOtherSessions()
+                        },
+                        enabled = !securityState.isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("logout_other_sessions_button"),
+                        shape = MaterialTheme.shapes.medium,
+                    ) {
+                        if (securityState.isBusy) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text("Log Out Other Sessions")
+                    }
+                }
+
+                if (!securityState.feedbackMessage.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = securityState.feedbackMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (securityState.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                     )
                 }
             }
@@ -417,7 +607,7 @@ fun AccountLicenseScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "Astha Parent v${BuildConfig.VERSION_NAME}",
+                            text = "Astha Nest v${BuildConfig.VERSION_NAME}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -495,7 +685,28 @@ fun AccountLicenseScreen(
                 }
             }
 
-            Spacer(Modifier.height(72.dp))
+            Spacer(Modifier.height(4.dp))
+            TextButton(
+                onClick = {
+                    haptics.reject()
+                    showDeleteAccountDialog = true
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("delete_account_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.DeleteOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Delete Account", color = MaterialTheme.colorScheme.error)
+            }
+
+            Spacer(Modifier.height(64.dp))
         }
     }
 
@@ -503,11 +714,11 @@ fun AccountLicenseScreen(
     if (updateState.showDialog && info != null && info.apkUrl != null) {
         AlertDialog(
             onDismissRequest = onDismissUpdateDialog,
-            title = { Text("Astha Parent ${info.latestVersionName} available") },
+            title = { Text("Astha Nest ${info.latestVersionName} available") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = info.releaseNotes.ifBlank { "A newer version of Astha Parent is ready to download." },
+                        text = info.releaseNotes.ifBlank { "A newer version of Astha Nest is ready to download." },
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     if (!info.sha256.isNullOrBlank()) {
@@ -538,6 +749,37 @@ fun AccountLicenseScreen(
                         Text("Later")
                     }
                 }
+            },
+        )
+    }
+
+    if (showEditNameDialog) {
+        EditProfileNameDialog(
+            initialName = authSession.parentName,
+            isBusy = securityState.isBusy,
+            onDismiss = { showEditNameDialog = false },
+            onSave = { newName ->
+                onUpdateProfileName(newName) { showEditNameDialog = false }
+            },
+        )
+    }
+
+    if (showChangePasswordDialog) {
+        ChangePasswordDialog(
+            isBusy = securityState.isBusy,
+            onDismiss = { showChangePasswordDialog = false },
+            onChange = { current, next ->
+                onChangePassword(current, next) { showChangePasswordDialog = false }
+            },
+        )
+    }
+
+    if (showDeleteAccountDialog) {
+        DeleteAccountDialog(
+            isBusy = securityState.isBusy,
+            onDismiss = { showDeleteAccountDialog = false },
+            onConfirmDelete = { pwd ->
+                onDeleteAccount(pwd) { showDeleteAccountDialog = false }
             },
         )
     }

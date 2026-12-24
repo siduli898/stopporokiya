@@ -186,7 +186,7 @@ fun QrScannerScreen(
                 color = Color.White,
             )
             Text(
-                text = "Point the camera at the QR code shown inside Astha Parent.",
+                text = "Point the camera at the QR code shown inside Astha Nest.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Color.White.copy(alpha = 0.8f),
                 textAlign = TextAlign.Center,

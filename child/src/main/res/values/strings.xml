@@ -1,10 +1,10 @@
 <resources>
-    <string name="app_name">Astha Child</string>
+    <string name="app_name">Astha Bird</string>
     <string name="device_admin_label">Astha Anti-Uninstall Guard</string>
-    <string name="device_admin_desc">Helps prevent unauthorized removal of Astha Child without your parent PIN.</string>
+    <string name="device_admin_desc">Helps prevent unauthorized removal of Astha Bird without your parent PIN.</string>
     <string name="notification_listener_label">Astha Notification Tracker</string>
     <string name="notification_channel_name">Family Status</string>
-    <string name="notification_active_title">Astha Child</string>
+    <string name="notification_active_title">Astha Bird</string>
     <string name="notification_active_body">Connected to your family account</string>
     <string name="live_channel_name">Active Family Check-In</string>
     <string name="live_session_title">Family check-in active</string>

@@ -13,6 +13,7 @@ data class HealthResponse(
 data class LoginRequest(
     val email: String,
     val password: String,
+    val deviceLabel: String? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -20,11 +21,14 @@ data class RegisterRequest(
     val name: String,
     val email: String,
     val password: String,
+    val deviceFingerprint: String? = null,
+    val deviceLabel: String? = null,
 )
 
 @JsonClass(generateAdapter = true)
 data class RefreshRequest(
     val refreshToken: String,
+    val deviceLabel: String? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -42,8 +46,12 @@ data class LicenseDto(
 data class AuthResponse(
     val accessToken: String,
     val refreshToken: String,
+    val sessionId: String = "",
     val parentName: String,
     val parentEmail: String,
+    val emailVerified: Boolean = true,
+    val trialEligible: Boolean = true,
+    val verificationSent: Boolean = false,
     val license: LicenseDto? = null,
 )
 
@@ -176,7 +184,7 @@ data class UpdateSafeZoneRequest(
 
 @JsonClass(generateAdapter = true)
 data class AppUpdateResponse(
-    val app: String = "parent",
+    val app: String = "nest",
     val updateAvailable: Boolean = false,
     val latestVersionCode: Int = 1,
     val latestVersionName: String = "",
@@ -184,4 +192,86 @@ data class AppUpdateResponse(
     val releaseNotes: String = "",
     val apkUrl: String? = null,
     val sha256: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class VerifyEmailRequest(
+    val code: String,
+    val deviceFingerprint: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class VerifyEmailResponse(
+    val ok: Boolean = false,
+    val emailVerified: Boolean = false,
+    val trialGranted: Boolean = false,
+    val license: LicenseDto? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class ForgotPasswordRequest(
+    val email: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class ResetPasswordRequest(
+    val email: String,
+    val code: String,
+    val newPassword: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class SimpleOkResponse(
+    val ok: Boolean = false,
+    val sent: Boolean = false,
+    val smtpConfigured: Boolean = false,
+    val message: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class ActiveSessionDto(
+    val sessionId: String,
+    val deviceLabel: String = "Astha Nest Device",
+    val createdAtMs: Long = 0L,
+    val lastUsedAtMs: Long = 0L,
+    val expiresAtMs: Long = 0L,
+    val isCurrent: Boolean = false,
+)
+
+@JsonClass(generateAdapter = true)
+data class LogoutOthersRequest(
+    val deviceLabel: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class UpdateProfileRequest(
+    val name: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class UpdateProfileResponse(
+    val ok: Boolean = false,
+    val name: String = "",
+)
+
+@JsonClass(generateAdapter = true)
+data class ChangePasswordRequest(
+    val currentPassword: String,
+    val newPassword: String,
+    val deviceLabel: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class DeleteAccountRequest(
+    val currentPassword: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class ProfileResponse(
+    val id: String = "",
+    val name: String = "",
+    val email: String = "",
+    val emailVerified: Boolean = true,
+    val activeSessionCount: Int = 1,
+    val license: LicenseDto? = null,
 )

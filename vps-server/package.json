@@ -1,16 +1,23 @@
 {
-  "name": "nirapod-family-lite-vps",
-  "version": "1.0.0",
+  "name": "astha-family-vps",
+  "version": "1.2.0",
   "private": true,
-  "description": "Lightweight Node.js Fastify + SQLite + WebRTC signaling backend for Nirapod Family Lite (Parent & Child APKs).",
+  "description": "Lightweight Node.js Fastify + SQLite + WebRTC signaling backend for Astha Nest & Astha Bird.",
   "type": "module",
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "check": "node --check src/config.js && node --check src/security.js && node --check src/db.js && node --check src/server.js && node --check src/cli/license-cli.js",
+    "check": "node --check src/config.js && node --check src/security.js && node --check src/db.js && node --check src/mailer.js && node --check src/server.js && node --check src/cli/license-cli.js && node --check src/cli/user-cli.js",
     "license:generate": "node src/cli/license-cli.js generate",
     "license:list": "node src/cli/license-cli.js list",
-    "license:revoke": "node src/cli/license-cli.js revoke"
+    "license:revoke": "node src/cli/license-cli.js revoke",
+    "user:list": "node src/cli/user-cli.js list",
+    "user:inspect": "node src/cli/user-cli.js inspect",
+    "user:verify-email": "node src/cli/user-cli.js verify-email",
+    "user:reset-code": "node src/cli/user-cli.js reset-code",
+    "user:revoke-sessions": "node src/cli/user-cli.js revoke-sessions",
+    "user:extend-plan": "node src/cli/user-cli.js extend-plan",
+    "user:delete": "node src/cli/user-cli.js delete"
   },
   "engines": {
     "node": ">=20.0.0"
@@ -21,6 +28,7 @@
     "@fastify/websocket": "^11.0.2",
     "better-sqlite3": "^11.8.1",
     "dotenv": "^16.4.7",
-    "fastify": "^5.2.1"
+    "fastify": "^5.2.1",
+    "nodemailer": "^6.10.0"
   }
 }

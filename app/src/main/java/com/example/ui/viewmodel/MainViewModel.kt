@@ -9,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
 import com.example.NirapodApplication
+import com.example.data.model.ActiveSession
 import com.example.data.model.ActivityEvent
 import com.example.data.model.AppSettings
 import com.example.data.model.AppUpdateInfo
@@ -100,6 +101,33 @@ data class UpdateUiState(
     val updateInfo: AppUpdateInfo? = null,
     val showDialog: Boolean = false,
     val feedbackMessage: String? = null,
+    val isError: Boolean = false,
+)
+
+data class AccountSecurityUiState(
+    val isLoadingSessions: Boolean = false,
+    val isBusy: Boolean = false,
+    val sessions: List<ActiveSession> = emptyList(),
+    val feedbackMessage: String? = null,
+    val isError: Boolean = false,
+    val sessionsUnavailable: Boolean = false,
+)
+
+data class ResetPasswordUiState(
+    val isOpen: Boolean = false,
+    val step: Int = 1, // 1 = email, 2 = OTP + new password
+    val email: String = "",
+    val isSubmitting: Boolean = false,
+    val message: String? = null,
+    val isError: Boolean = false,
+    val completed: Boolean = false,
+)
+
+data class VerifyEmailUiState(
+    val isSubmitting: Boolean = false,
+    val isResending: Boolean = false,
+    val resendCooldownSec: Int = 0,
+    val message: String? = null,
     val isError: Boolean = false,
 )
 
@@ -213,11 +241,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _safeZones = MutableStateFlow<List<SafeZone>>(emptyList())
     val safeZones: StateFlow<List<SafeZone>> = _safeZones.asStateFlow()
 
+    private val _safeZonesUnavailable = MutableStateFlow(false)
+    val safeZonesUnavailable: StateFlow<Boolean> = _safeZonesUnavailable.asStateFlow()
+
     private val _locationPingStatus = MutableStateFlow<String?>(null)
     val locationPingStatus: StateFlow<String?> = _locationPingStatus.asStateFlow()
 
     private val _updateState = MutableStateFlow(UpdateUiState())
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+
+    private val _accountSecurity = MutableStateFlow(AccountSecurityUiState())
+    val accountSecurity: StateFlow<AccountSecurityUiState> = _accountSecurity.asStateFlow()
+
+    private val _resetPasswordState = MutableStateFlow(ResetPasswordUiState())
+    val resetPasswordState: StateFlow<ResetPasswordUiState> = _resetPasswordState.asStateFlow()
+
+    private val _verifyEmailState = MutableStateFlow(VerifyEmailUiState())
+    val verifyEmailState: StateFlow<VerifyEmailUiState> = _verifyEmailState.asStateFlow()
 
     private val _snackbar = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val snackbar: SharedFlow<String> = _snackbar.asSharedFlow()
@@ -225,6 +265,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var pairingTimerJob: Job? = null
     private var sessionTimerJob: Job? = null
     private var unlockTimerJob: Job? = null
+    private var resendCooldownJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -373,8 +414,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshSafeZones(deviceId: String) {
         viewModelScope.launch {
             when (val res = repository.fetchSafeZones(deviceId)) {
-                is UiResult.Success -> _safeZones.value = res.data
-                is UiResult.Error -> _snackbar.tryEmit(res.message)
+                is UiResult.Success -> {
+                    _safeZonesUnavailable.value = false
+                    _safeZones.value = res.data
+                }
+                is UiResult.Error -> {
+                    if (res.code == 404) {
+                        // Graceful handling when the VPS server hasn't been updated yet
+                        _safeZonesUnavailable.value = true
+                        _safeZones.value = emptyList()
+                    } else if (res.code != 401) {
+                        _snackbar.tryEmit(res.message)
+                    }
+                }
             }
         }
     }
@@ -422,7 +474,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             when (val res = repository.fetchNotifications(deviceId)) {
                 is UiResult.Success -> _childNotifications.value = res.data
-                is UiResult.Error -> _snackbar.tryEmit(res.message)
+                is UiResult.Error -> if (res.code != 404 && res.code != 401) _snackbar.tryEmit(res.message)
             }
         }
     }
@@ -479,7 +531,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun signIn(email: String, password: String) {
         if (email.isBlank() || password.length < 6) {
-            _authForm.value = _authForm.value.copy(errorMessage = "Enter your email and a 6+ character password.")
+            _authForm.value = _authForm.value.copy(errorMessage = "Enter your email and password.")
             return
         }
         viewModelScope.launch {
@@ -487,7 +539,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             when (val result = repository.login(DEFAULT_VPS_URL, email, password)) {
                 is UiResult.Success -> {
                     _authForm.value = _authForm.value.copy(isSubmitting = false, errorMessage = null)
-                    _snackbar.tryEmit("Signed in successfully.")
+                    if (result.data) {
+                        _snackbar.tryEmit("Signed in to Astha Nest.")
+                    } else {
+                        _verifyEmailState.value = VerifyEmailUiState(
+                            message = "Enter the 6-digit code sent to your email to unlock your account.",
+                        )
+                    }
                 }
                 is UiResult.Error -> {
                     _authForm.value = _authForm.value.copy(isSubmitting = false, errorMessage = result.message)
@@ -497,19 +555,338 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun register(name: String, email: String, password: String) {
-        if (name.isBlank() || email.isBlank() || password.length < 6) {
-            _authForm.value = _authForm.value.copy(errorMessage = "Complete name, email, and a 6+ character password.")
+        if (name.trim().length < 2 || email.isBlank() || password.length < 8) {
+            _authForm.value = _authForm.value.copy(errorMessage = "Enter your name, email, and an 8+ character password.")
             return
         }
         viewModelScope.launch {
             _authForm.value = _authForm.value.copy(isSubmitting = true, errorMessage = null)
             when (val result = repository.register(DEFAULT_VPS_URL, name, email, password)) {
                 is UiResult.Success -> {
+                    val (verified, sent) = result.data
                     _authForm.value = _authForm.value.copy(isSubmitting = false, errorMessage = null)
-                    _snackbar.tryEmit("Account created with 3-day trial.")
+                    if (verified) {
+                        _snackbar.tryEmit("Welcome to Astha Nest.")
+                    } else {
+                        _verifyEmailState.value = VerifyEmailUiState(
+                            message = if (sent) {
+                                "We sent a 6-digit code to your email. Verify to unlock your 3-day trial."
+                            } else {
+                                "Account created. Email delivery isn't active yet — enter a code once sent or contact support."
+                            },
+                            isError = false,
+                        )
+                        if (sent) startResendCooldown(60)
+                    }
                 }
                 is UiResult.Error -> {
                     _authForm.value = _authForm.value.copy(isSubmitting = false, errorMessage = result.message)
+                }
+            }
+        }
+    }
+
+    fun verifyEmailOtp(code: String) {
+        if (!code.trim().matches(Regex("^\\d{6}$"))) {
+            _verifyEmailState.value = _verifyEmailState.value.copy(
+                message = "Enter the 6-digit code.",
+                isError = true,
+            )
+            return
+        }
+        viewModelScope.launch {
+            _verifyEmailState.value = _verifyEmailState.value.copy(isSubmitting = true, message = null, isError = false)
+            when (val res = repository.verifyEmailOtp(code)) {
+                is UiResult.Success -> {
+                    _verifyEmailState.value = VerifyEmailUiState()
+                    _snackbar.tryEmit(
+                        if (res.data) {
+                            "Email verified! Your 3-day free trial is now active."
+                        } else {
+                            "Email verified! Activate a license key to unlock live monitoring."
+                        },
+                    )
+                }
+                is UiResult.Error -> {
+                    _verifyEmailState.value = _verifyEmailState.value.copy(
+                        isSubmitting = false,
+                        message = res.message,
+                        isError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun resendVerificationOtp() {
+        if (_verifyEmailState.value.resendCooldownSec > 0) return
+        viewModelScope.launch {
+            _verifyEmailState.value = _verifyEmailState.value.copy(isResending = true, message = null, isError = false)
+            when (val res = repository.resendVerificationOtp()) {
+                is UiResult.Success -> {
+                    _verifyEmailState.value = _verifyEmailState.value.copy(
+                        isResending = false,
+                        message = res.data,
+                        isError = false,
+                    )
+                    startResendCooldown(60)
+                }
+                is UiResult.Error -> {
+                    _verifyEmailState.value = _verifyEmailState.value.copy(
+                        isResending = false,
+                        message = res.message,
+                        isError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startResendCooldown(seconds: Int) {
+        resendCooldownJob?.cancel()
+        resendCooldownJob = viewModelScope.launch {
+            for (sec in seconds downTo 0) {
+                _verifyEmailState.value = _verifyEmailState.value.copy(resendCooldownSec = sec)
+                if (sec == 0) break
+                delay(1_000L)
+            }
+        }
+    }
+
+    fun openForgotPassword(initialEmail: String = "") {
+        _resetPasswordState.value = ResetPasswordUiState(
+            isOpen = true,
+            step = 1,
+            email = initialEmail.trim(),
+        )
+    }
+
+    fun dismissForgotPassword() {
+        _resetPasswordState.value = ResetPasswordUiState(isOpen = false)
+    }
+
+    fun requestPasswordReset(email: String) {
+        if (email.isBlank()) {
+            _resetPasswordState.value = _resetPasswordState.value.copy(
+                message = "Enter your registered email address.",
+                isError = true,
+            )
+            return
+        }
+        viewModelScope.launch {
+            _resetPasswordState.value = _resetPasswordState.value.copy(
+                email = email.trim(),
+                isSubmitting = true,
+                message = null,
+                isError = false,
+            )
+            when (val res = repository.requestPasswordReset(DEFAULT_VPS_URL, email)) {
+                is UiResult.Success -> {
+                    _resetPasswordState.value = _resetPasswordState.value.copy(
+                        step = 2,
+                        isSubmitting = false,
+                        message = res.data,
+                        isError = false,
+                    )
+                }
+                is UiResult.Error -> {
+                    _resetPasswordState.value = _resetPasswordState.value.copy(
+                        isSubmitting = false,
+                        message = res.message,
+                        isError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun confirmPasswordReset(code: String, newPassword: String) {
+        val email = _resetPasswordState.value.email
+        if (!code.trim().matches(Regex("^\\d{6}$"))) {
+            _resetPasswordState.value = _resetPasswordState.value.copy(
+                message = "Enter the 6-digit reset code.",
+                isError = true,
+            )
+            return
+        }
+        if (newPassword.length < 8) {
+            _resetPasswordState.value = _resetPasswordState.value.copy(
+                message = "New password must be at least 8 characters.",
+                isError = true,
+            )
+            return
+        }
+        viewModelScope.launch {
+            _resetPasswordState.value = _resetPasswordState.value.copy(isSubmitting = true, message = null, isError = false)
+            when (val res = repository.confirmPasswordReset(DEFAULT_VPS_URL, email, code, newPassword)) {
+                is UiResult.Success -> {
+                    _resetPasswordState.value = ResetPasswordUiState(isOpen = false, completed = true)
+                    _snackbar.tryEmit(res.data)
+                }
+                is UiResult.Error -> {
+                    _resetPasswordState.value = _resetPasswordState.value.copy(
+                        isSubmitting = false,
+                        message = res.message,
+                        isError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadActiveSessions() {
+        viewModelScope.launch {
+            _accountSecurity.value = _accountSecurity.value.copy(isLoadingSessions = true, feedbackMessage = null)
+            when (val res = repository.fetchActiveSessions()) {
+                is UiResult.Success -> {
+                    _accountSecurity.value = _accountSecurity.value.copy(
+                        isLoadingSessions = false,
+                        sessions = res.data,
+                        sessionsUnavailable = false,
+                    )
+                }
+                is UiResult.Error -> {
+                    _accountSecurity.value = _accountSecurity.value.copy(
+                        isLoadingSessions = false,
+                        sessionsUnavailable = res.code == 404,
+                        feedbackMessage = if (res.code == 404) null else res.message,
+                        isError = res.code != 404,
+                    )
+                }
+            }
+        }
+    }
+
+    fun revokeSession(sessionId: String) {
+        viewModelScope.launch {
+            _accountSecurity.value = _accountSecurity.value.copy(isBusy = true, feedbackMessage = null)
+            when (val res = repository.revokeSession(sessionId)) {
+                is UiResult.Success -> {
+                    _accountSecurity.value = _accountSecurity.value.copy(
+                        isBusy = false,
+                        sessions = _accountSecurity.value.sessions.filterNot { it.sessionId == sessionId },
+                        feedbackMessage = "Device signed out.",
+                        isError = false,
+                    )
+                }
+                is UiResult.Error -> {
+                    _accountSecurity.value = _accountSecurity.value.copy(
+                        isBusy = false,
+                        feedbackMessage = res.message,
+                        isError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun logoutOtherSessions() {
+        viewModelScope.launch {
+            _accountSecurity.value = _accountSecurity.value.copy(isBusy = true, feedbackMessage = null)
+            when (val res = repository.logoutOtherSessions()) {
+                is UiResult.Success -> {
+                    _accountSecurity.value = _accountSecurity.value.copy(
+                        isBusy = false,
+                        feedbackMessage = "All other signed-in devices were logged out.",
+                        isError = false,
+                    )
+                    loadActiveSessions()
+                }
+                is UiResult.Error -> {
+                    _accountSecurity.value = _accountSecurity.value.copy(
+                        isBusy = false,
+                        feedbackMessage = res.message,
+                        isError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateProfileName(newName: String, onDone: () -> Unit = {}) {
+        if (newName.trim().length < 2) {
+            _accountSecurity.value = _accountSecurity.value.copy(
+                feedbackMessage = "Name must be at least 2 characters.",
+                isError = true,
+            )
+            return
+        }
+        viewModelScope.launch {
+            _accountSecurity.value = _accountSecurity.value.copy(isBusy = true, feedbackMessage = null)
+            when (val res = repository.updateProfileName(newName)) {
+                is UiResult.Success -> {
+                    _accountSecurity.value = _accountSecurity.value.copy(
+                        isBusy = false,
+                        feedbackMessage = "Profile name updated.",
+                        isError = false,
+                    )
+                    onDone()
+                }
+                is UiResult.Error -> {
+                    _accountSecurity.value = _accountSecurity.value.copy(
+                        isBusy = false,
+                        feedbackMessage = res.message,
+                        isError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun changePassword(currentPassword: String, newPassword: String, onDone: () -> Unit = {}) {
+        if (currentPassword.isBlank() || newPassword.length < 8) {
+            _accountSecurity.value = _accountSecurity.value.copy(
+                feedbackMessage = "Enter current password and an 8+ character new password.",
+                isError = true,
+            )
+            return
+        }
+        viewModelScope.launch {
+            _accountSecurity.value = _accountSecurity.value.copy(isBusy = true, feedbackMessage = null)
+            when (val res = repository.changePassword(currentPassword, newPassword)) {
+                is UiResult.Success -> {
+                    _accountSecurity.value = _accountSecurity.value.copy(
+                        isBusy = false,
+                        feedbackMessage = "Password changed. Other devices were signed out.",
+                        isError = false,
+                    )
+                    onDone()
+                    loadActiveSessions()
+                }
+                is UiResult.Error -> {
+                    _accountSecurity.value = _accountSecurity.value.copy(
+                        isBusy = false,
+                        feedbackMessage = res.message,
+                        isError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteAccount(currentPassword: String, onDone: () -> Unit = {}) {
+        if (currentPassword.isBlank()) {
+            _accountSecurity.value = _accountSecurity.value.copy(
+                feedbackMessage = "Enter your password to confirm deletion.",
+                isError = true,
+            )
+            return
+        }
+        viewModelScope.launch {
+            _accountSecurity.value = _accountSecurity.value.copy(isBusy = true, feedbackMessage = null)
+            when (val res = repository.deleteAccount(currentPassword)) {
+                is UiResult.Success -> {
+                    stopLiveSession(sendStopCommand = true)
+                    _accountSecurity.value = AccountSecurityUiState()
+                    onDone()
+                    _snackbar.tryEmit("Account deleted.")
+                }
+                is UiResult.Error -> {
+                    _accountSecurity.value = _accountSecurity.value.copy(
+                        isBusy = false,
+                        feedbackMessage = res.message,
+                        isError = true,
+                    )
                 }
             }
         }
@@ -874,7 +1251,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (key.trim().length < 8) {
             _licenseUiState.value = _licenseUiState.value.copy(
                 isError = true,
-                feedbackMessage = "Enter a valid license key (e.g., NRPD-XXXX-XXXX-XXXX).",
+                feedbackMessage = "Enter a valid license key (e.g., ASTH-XXXX-XXXX-XXXX).",
             )
             return
         }
@@ -976,6 +1353,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pairingTimerJob?.cancel()
         sessionTimerJob?.cancel()
         unlockTimerJob?.cancel()
+        resendCooldownJob?.cancel()
         webRtc.releaseSession()
         resetAudioRoute()
         super.onCleared()

@@ -6,7 +6,7 @@ function requireSecret(envName) {
   const val = (process.env[envName] || '').trim();
   if (val.length >= 16) return val;
   if (process.env.NODE_ENV === 'production') {
-    console.warn(`[config] ${envName} not set or too short; using ephemeral random secret for this process.`);
+    console.warn(`[config] WARNING: ${envName} not set or too short (<16 chars). Using ephemeral process secret — set ${envName} in .env for persistent sessions.`);
   }
   return crypto.randomBytes(32).toString('hex');
 }
@@ -30,4 +30,19 @@ export const config = {
   trialDurationHours: Number(process.env.TRIAL_DURATION_HOURS || 72),
   trialMaxDevices: Number(process.env.TRIAL_MAX_DEVICES || 2),
   locationRetentionDays: Number(process.env.LOCATION_RETENTION_DAYS || 14),
+  minPasswordLength: Math.max(8, Number(process.env.MIN_PASSWORD_LENGTH || 8)),
+  emailOtpTtlMinutes: Math.max(5, Number(process.env.EMAIL_OTP_TTL_MINUTES || 15)),
+  requireEmailVerification: (process.env.REQUIRE_EMAIL_VERIFICATION || 'true').toLowerCase() !== 'false',
+  updateAllowedHosts: (process.env.UPDATE_ALLOWED_HOSTS || process.env.PUBLIC_DOMAIN || '141.229.76.79.nip.io')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean),
+  smtp: {
+    host: (process.env.SMTP_HOST || '').trim(),
+    port: Number(process.env.SMTP_PORT || 587),
+    secure: (process.env.SMTP_SECURE || 'false').toLowerCase() === 'true',
+    user: (process.env.SMTP_USER || '').trim(),
+    pass: (process.env.SMTP_PASS || '').trim(),
+    from: (process.env.SMTP_FROM || process.env.SMTP_USER || 'no-reply@astha.app').trim(),
+  },
 };

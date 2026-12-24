@@ -1,5 +1,6 @@
 package com.example.data.remote
 
+import com.example.BuildConfig
 import com.squareup.moshi.Moshi
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
@@ -9,6 +10,7 @@ import retrofit2.converter.moshi.MoshiConverterFactory
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
+import retrofit2.http.HTTP
 import retrofit2.http.PATCH
 import retrofit2.http.POST
 import retrofit2.http.Path
@@ -30,6 +32,39 @@ interface VpsApiService {
 
     @POST("api/v1/auth/logout")
     suspend fun logout(@Body request: RefreshRequest): Response<Unit>
+
+    @POST("api/v1/auth/verify-email")
+    suspend fun verifyEmail(@Body request: VerifyEmailRequest): Response<VerifyEmailResponse>
+
+    @POST("api/v1/auth/resend-verification")
+    suspend fun resendVerification(): Response<SimpleOkResponse>
+
+    @POST("api/v1/auth/forgot-password")
+    suspend fun forgotPassword(@Body request: ForgotPasswordRequest): Response<SimpleOkResponse>
+
+    @POST("api/v1/auth/reset-password")
+    suspend fun resetPassword(@Body request: ResetPasswordRequest): Response<SimpleOkResponse>
+
+    @GET("api/v1/auth/sessions")
+    suspend fun getSessions(): Response<List<ActiveSessionDto>>
+
+    @POST("api/v1/auth/logout-others")
+    suspend fun logoutOthers(@Body request: LogoutOthersRequest): Response<AuthResponse>
+
+    @DELETE("api/v1/auth/sessions/{sessionId}")
+    suspend fun revokeSession(@Path("sessionId") sessionId: String): Response<SimpleOkResponse>
+
+    @GET("api/v1/account/profile")
+    suspend fun getProfile(): Response<ProfileResponse>
+
+    @PATCH("api/v1/account/profile")
+    suspend fun updateProfile(@Body request: UpdateProfileRequest): Response<UpdateProfileResponse>
+
+    @POST("api/v1/account/change-password")
+    suspend fun changePassword(@Body request: ChangePasswordRequest): Response<AuthResponse>
+
+    @HTTP(method = "DELETE", path = "api/v1/account", hasBody = true)
+    suspend fun deleteAccount(@Body request: DeleteAccountRequest): Response<SimpleOkResponse>
 
     @GET("api/v1/devices")
     suspend fun getDevices(): Response<List<ChildDeviceDto>>
@@ -125,11 +160,15 @@ class VpsClientFactory(
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .pingInterval(25, TimeUnit.SECONDS)
-        .addInterceptor(
-            HttpLoggingInterceptor().apply {
-                level = HttpLoggingInterceptor.Level.BASIC
-            },
-        )
+        .apply {
+            if (BuildConfig.DEBUG) {
+                addInterceptor(
+                    HttpLoggingInterceptor().apply {
+                        level = HttpLoggingInterceptor.Level.BASIC
+                    },
+                )
+            }
+        }
         .build()
 
     @Volatile
@@ -184,7 +223,12 @@ class VpsClientFactory(
             }
             .authenticator { _, response ->
                 val path = response.request.url.encodedPath
-                if (path.contains("/auth/login") || path.contains("/auth/register") || path.contains("/auth/refresh")) {
+                if (path.contains("/auth/login") ||
+                    path.contains("/auth/register") ||
+                    path.contains("/auth/refresh") ||
+                    path.contains("/auth/forgot-password") ||
+                    path.contains("/auth/reset-password")
+                ) {
                     return@authenticator null
                 }
                 if (responseCount(response) >= 2) return@authenticator null
