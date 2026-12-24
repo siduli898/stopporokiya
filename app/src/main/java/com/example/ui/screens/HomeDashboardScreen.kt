@@ -204,15 +204,21 @@ fun HomeDashboardScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.img_empty_devices),
-                                    contentDescription = stringResource(R.string.cd_empty_devices),
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(176.dp)
-                                        .clip(MaterialTheme.shapes.medium),
-                                )
+                                Surface(
+                                    shape = androidx.compose.foundation.shape.CircleShape,
+                                    color = androidx.compose.ui.graphics.Color.White,
+                                    shadowElevation = 3.dp,
+                                    modifier = Modifier.size(104.dp),
+                                ) {
+                                    Image(
+                                        painter = painterResource(id = R.drawable.astha_parent_mark),
+                                        contentDescription = stringResource(R.string.cd_empty_devices),
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(14.dp),
+                                    )
+                                }
                                 Text(
                                     text = stringResource(R.string.empty_devices_title),
                                     style = MaterialTheme.typography.titleLarge,

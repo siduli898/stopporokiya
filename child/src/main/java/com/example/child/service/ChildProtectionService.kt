@@ -559,7 +559,7 @@ class ChildProtectionService : Service() {
                     Log.w(TAG, "Location upload failed during ping", result.exceptionOrNull())
                     app.signaling.sendLocationStatus(
                         status = "upload_failed",
-                        message = "Got GPS fix, but could not upload it to the server.",
+                        message = "Got GPS fix, but could not sync right now.",
                     )
                 }
             }

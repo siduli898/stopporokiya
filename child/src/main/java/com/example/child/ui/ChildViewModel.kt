@@ -86,11 +86,10 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
     fun parseQrAndClaim(rawQr: String, deviceName: String) {
         runCatching {
             val json = JSONObject(rawQr)
-            val server = json.optString("server", DEFAULT_VPS_URL)
             val code = json.optString("code", "")
             if (code.matches(Regex("^\\d{6}$"))) {
                 _screen.value = "home"
-                claimPairing(server, code, deviceName)
+                claimPairing(code, deviceName)
             } else {
                 _feedback.value = ChildUiFeedback(message = "Invalid QR code format.", isError = true)
                 _screen.value = "home"
@@ -99,7 +98,7 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
             val digits = rawQr.trim()
             if (digits.matches(Regex("^\\d{6}$"))) {
                 _screen.value = "home"
-                claimPairing(pairingState.value.vpsUrl, digits, deviceName)
+                claimPairing(digits, deviceName)
             } else {
                 _feedback.value = ChildUiFeedback(message = "Could not read Astha pairing QR.", isError = true)
                 _screen.value = "home"
@@ -107,12 +106,8 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun claimPairing(rawUrl: String, code: String, deviceName: String) {
-        val normalized = normalizeHttpsUrl(rawUrl)
-        if (normalized == null) {
-            _feedback.value = ChildUiFeedback(message = "Enter a valid HTTPS server URL.", isError = true)
-            return
-        }
+    fun claimPairing(code: String, deviceName: String) {
+        val normalized = DEFAULT_VPS_URL
         val cleanCode = code.trim()
         if (!cleanCode.matches(Regex("^\\d{6}$"))) {
             _feedback.value = ChildUiFeedback(message = "Enter the 6-digit code from the Parent App.", isError = true)
@@ -152,7 +147,7 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.onFailure {
                 _feedback.value = ChildUiFeedback(
-                    message = "Unable to reach the server. Check your internet connection.",
+                    message = "Unable to connect right now. Check your internet connection.",
                     isError = true,
                 )
             }
@@ -204,37 +199,25 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
                     _feedback.value = ChildUiFeedback(message = "Invalid or expired unlock code.", isError = true)
                 }
             }.onFailure {
-                _feedback.value = ChildUiFeedback(message = "Unable to reach the server to verify code.", isError = true)
+                _feedback.value = ChildUiFeedback(message = "Unable to connect right now to verify code.", isError = true)
             }
         }
     }
 
-    fun testVpsHealth(rawUrl: String) {
-        val normalized = normalizeHttpsUrl(rawUrl) ?: run {
-            _feedback.value = ChildUiFeedback(message = "Enter a valid HTTPS URL.", isError = true)
-            return
-        }
+    fun testVpsHealth() {
+        val normalized = DEFAULT_VPS_URL
         viewModelScope.launch {
             _feedback.value = ChildUiFeedback(isBusy = true)
             runCatching {
-                val start = System.currentTimeMillis()
                 val resp = app.apiFactory.service(normalized).health()
-                val ms = (System.currentTimeMillis() - start).coerceAtLeast(1L)
                 if (resp.isSuccessful) {
-                    val previousUrl = pairingState.value.vpsUrl
                     app.prefs.updateVpsUrl(normalized)
-                    if (pairingState.value.isPaired && previousUrl != normalized) {
-                        val token = app.prefs.getDeviceToken()
-                        if (token.isNotEmpty()) {
-                            app.signaling.connect(normalized, token)
-                        }
-                    }
-                    _feedback.value = ChildUiFeedback(message = "Connected (${ms} ms).", isError = false)
+                    _feedback.value = ChildUiFeedback(message = "Connected securely.", isError = false)
                 } else {
-                    _feedback.value = ChildUiFeedback(message = "HTTP ${resp.code()} error.", isError = true)
+                    _feedback.value = ChildUiFeedback(message = "Unable to connect right now.", isError = true)
                 }
             }.onFailure {
-                _feedback.value = ChildUiFeedback(message = "Server unreachable.", isError = true)
+                _feedback.value = ChildUiFeedback(message = "Offline — check your internet connection.", isError = true)
             }
         }
     }
@@ -288,7 +271,7 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
             }.onFailure {
                 _updateState.value = ChildUpdateState(
                     isChecking = false,
-                    message = "Unable to reach server to check updates.",
+                    message = "Unable to check updates right now.",
                     isError = true,
                 )
             }

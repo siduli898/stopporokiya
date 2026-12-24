@@ -21,7 +21,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.BatterySaver
 import androidx.compose.material.icons.outlined.CleaningServices
-import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SystemUpdate
@@ -150,23 +149,20 @@ fun AccountLicenseScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Dns,
+                        imageVector = Icons.Rounded.VerifiedUser,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
-                        text = if (authSession.vpsBaseUrl.isNotBlank()) "Private family server" else "Server unavailable",
+                        text = if (connectionState == ConnectionState.CONNECTED) {
+                            "Private, encrypted connection active"
+                        } else {
+                            "Private, encrypted sync"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (authSession.lastPingMs != null) {
-                        Text(
-                            text = "• ${authSession.lastPingMs} ms",
-                            style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle),
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
                 }
             }
 

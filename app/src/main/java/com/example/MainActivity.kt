@@ -162,8 +162,6 @@ private fun NirapodParentApp(
     if (!authSession.isAuthenticated) {
         AuthOnboardingScreen(
             formState = authForm,
-            onVpsUrlChange = viewModel::updateVpsUrlInput,
-            onTestConnection = viewModel::testVpsConnection,
             onSignIn = viewModel::signIn,
             onRegister = viewModel::register,
         )

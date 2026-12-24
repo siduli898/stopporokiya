@@ -19,33 +19,27 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -73,8 +68,6 @@ import com.example.ui.viewmodel.AuthFormState
 @Composable
 fun AuthOnboardingScreen(
     formState: AuthFormState,
-    onVpsUrlChange: (String) -> Unit,
-    onTestConnection: () -> Unit,
     onSignIn: (email: String, password: String) -> Unit,
     onRegister: (name: String, email: String, password: String) -> Unit,
 ) {
@@ -84,7 +77,6 @@ fun AuthOnboardingScreen(
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
-    var showServerDialog by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -103,47 +95,70 @@ fun AuthOnboardingScreen(
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // Official Astha brand header
+            // Brand header pill with interlocking Astha symbol icon
             Surface(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = Color.White,
                 shadowElevation = 2.dp,
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.astha_logo_light),
+                        painter = painterResource(id = R.drawable.astha_parent_mark),
                         contentDescription = stringResource(R.string.app_name),
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier.height(34.dp),
+                        modifier = Modifier.size(34.dp),
                     )
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                    ) {
+                    Column {
                         Text(
-                            text = "Parent",
+                            text = stringResource(R.string.app_name),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        Text(
+                            text = stringResource(R.string.app_subtitle),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            color = MaterialTheme.colorScheme.primary,
                         )
                     }
                 }
             }
 
-            // Hero illustration
-            Image(
-                painter = painterResource(id = R.drawable.img_onboarding_hero),
-                contentDescription = stringResource(R.string.cd_onboarding_hero),
-                contentScale = ContentScale.Crop,
+            // Full-width soft ceramic hero displaying the full Astha wordmark logo
+            Surface(
+                shape = MaterialTheme.shapes.extraLarge,
+                color = Color.White,
+                shadowElevation = 4.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(176.dp)
-                    .clip(MaterialTheme.shapes.large),
-            )
+                    .height(172.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    Color(0xFFFFFFFF),
+                                    Color(0xFFF3F6FA),
+                                    Color(0xFFFAF5EF),
+                                ),
+                            ),
+                        )
+                        .padding(horizontal = 28.dp, vertical = 22.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.astha_logo_light),
+                        contentDescription = stringResource(R.string.cd_onboarding_hero),
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
@@ -262,7 +277,7 @@ fun AuthOnboardingScreen(
                         if (isRegisterMode) onRegister(fullName, email, password)
                         else onSignIn(email, password)
                     },
-                    enabled = !formState.isSubmitting && formState.vpsUrl.isNotBlank(),
+                    enabled = !formState.isSubmitting,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp)
@@ -293,102 +308,7 @@ fun AuthOnboardingScreen(
                 )
             }
 
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
-                TextButton(
-                    onClick = { showServerDialog = true },
-                    modifier = Modifier.testTag("open_server_settings_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Dns,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.action_server_settings),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(12.dp))
         }
-    }
-
-    if (showServerDialog) {
-        AlertDialog(
-            onDismissRequest = { showServerDialog = false },
-            title = { Text(stringResource(R.string.action_server_settings)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Leave default unless you host your own private Astha server.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = formState.vpsUrl,
-                        onValueChange = onVpsUrlChange,
-                        label = { Text(stringResource(R.string.label_vps_url)) },
-                        placeholder = { Text(stringResource(R.string.hint_vps_url)) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("vps_url_input"),
-                        shape = MaterialTheme.shapes.medium,
-                    )
-                    if (formState.connectionTestMessage != null) {
-                        val isOk = formState.connectionTestOk == true
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (isOk) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
-                                contentDescription = null,
-                                tint = if (isOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = formState.connectionTestMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (isOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                            )
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            haptics.tap()
-                            onTestConnection()
-                        },
-                        enabled = !formState.isTestingConnection && formState.vpsUrl.isNotBlank(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("test_connection_button"),
-                        shape = MaterialTheme.shapes.medium,
-                    ) {
-                        if (formState.isTestingConnection) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Text(stringResource(R.string.action_test_connection))
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showServerDialog = false }) {
-                    Text(stringResource(R.string.action_done))
-                }
-            },
-        )
     }
 }

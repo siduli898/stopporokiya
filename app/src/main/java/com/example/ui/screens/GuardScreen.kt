@@ -156,15 +156,28 @@ fun GuardScreen(
             }
 
             if (device == null) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_guard_shield),
-                    contentDescription = stringResource(R.string.cd_guard_shield),
-                    contentScale = ContentScale.Fit,
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(148.dp)
-                        .clip(MaterialTheme.shapes.large),
-                )
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        shape = androidx.compose.foundation.shape.CircleShape,
+                        color = androidx.compose.ui.graphics.Color.White,
+                        shadowElevation = 3.dp,
+                        modifier = Modifier.size(104.dp),
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.astha_parent_mark),
+                            contentDescription = stringResource(R.string.cd_guard_shield),
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(14.dp),
+                        )
+                    }
+                }
                 SoftSurfaceCard(shadowElevation = 3.dp) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),

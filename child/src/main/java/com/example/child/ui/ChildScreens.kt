@@ -44,7 +44,6 @@ import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.BatterySaver
-import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.QrCodeScanner
@@ -52,7 +51,6 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.LocationOn
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -136,16 +134,13 @@ private fun ChildCard(
 
 @Composable
 fun PairingScreen(
-    defaultVpsUrl: String,
     feedback: ChildUiFeedback,
-    onSubmitCode: (vpsUrl: String, code: String, deviceName: String) -> Unit,
+    onSubmitCode: (code: String, deviceName: String) -> Unit,
     onOpenQrScanner: (deviceName: String) -> Unit,
 ) {
     val haptics = rememberChildHaptics()
-    var vpsUrl by remember { mutableStateOf(defaultVpsUrl) }
     var code by remember { mutableStateOf("") }
     var deviceName by remember { mutableStateOf(Build.MODEL ?: "Child Phone") }
-    var showServerDialog by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -235,7 +230,7 @@ fun PairingScreen(
                 Button(
                     onClick = {
                         haptics.confirm()
-                        onSubmitCode(vpsUrl, code, deviceName)
+                        onSubmitCode(code, deviceName)
                     },
                     enabled = !feedback.isBusy && code.length == 6,
                     modifier = Modifier.fillMaxWidth().height(52.dp).testTag("child_pair_button"),
@@ -265,57 +260,7 @@ fun PairingScreen(
                     Text("Scan QR from Parent App")
                 }
             }
-
-            TextButton(
-                onClick = {
-                    haptics.tick()
-                    showServerDialog = true
-                },
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Dns,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "Server settings",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
         }
-    }
-
-    if (showServerDialog) {
-        AlertDialog(
-            onDismissRequest = { showServerDialog = false },
-            title = { Text("Server settings") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Leave default unless you host your own private Astha server.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = vpsUrl,
-                        onValueChange = { vpsUrl = it },
-                        label = { Text("Server URL (HTTPS)") },
-                        leadingIcon = { Icon(Icons.Outlined.Dns, contentDescription = null) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("child_vps_input"),
-                        shape = MaterialTheme.shapes.medium,
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showServerDialog = false }) {
-                    Text("Done")
-                }
-            },
-        )
     }
 }
 
@@ -389,17 +334,19 @@ fun MinimalHomeScreen(
                 }
                 Surface(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                    color = Color.White,
                     border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
-                    shadowElevation = 3.dp,
-                    modifier = Modifier.size(106.dp),
+                    shadowElevation = 4.dp,
+                    modifier = Modifier.size(108.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Shield,
-                            contentDescription = "Protected",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(48.dp),
+                        Image(
+                            painter = painterResource(id = R.drawable.astha_child_mark),
+                            contentDescription = "Astha Child active",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(14.dp),
                         )
                     }
                 }
@@ -735,7 +682,7 @@ fun ProtectedSettingsScreen(
     onRequestDeviceAdmin: () -> Unit,
     onRequestBatteryOpt: () -> Unit,
     onRequestScreenCapture: () -> Unit,
-    onTestHealth: (String) -> Unit,
+    onTestHealth: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onDismissUpdateDialog: () -> Unit,
     onUnpair: () -> Unit,
@@ -744,7 +691,6 @@ fun ProtectedSettingsScreen(
     BackHandler { onLockBack() }
     val context = LocalContext.current
     val haptics = rememberChildHaptics()
-    var serverUrl by remember { mutableStateOf(pairing.vpsUrl) }
     var showUnpairDialog by remember { mutableStateOf(false) }
 
     Box(
@@ -853,32 +799,44 @@ fun ProtectedSettingsScreen(
             )
 
             ChildCard {
-                OutlinedTextField(
-                    value = serverUrl,
-                    onValueChange = { serverUrl = it },
-                    label = { Text("Server URL (HTTPS)") },
-                    singleLine = true,
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.medium,
-                )
-                if (feedback.message != null) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = feedback.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (feedback.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = {
-                        haptics.tap()
-                        onTestHealth(serverUrl)
-                    },
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    shape = MaterialTheme.shapes.medium,
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("Test Connection")
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Connection Status",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = feedback.message ?: "Private, encrypted connection",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (feedback.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            haptics.tap()
+                            onTestHealth()
+                        },
+                        enabled = !feedback.isBusy,
+                        modifier = Modifier.testTag("child_test_connection_button"),
+                        shape = MaterialTheme.shapes.medium,
+                    ) {
+                        if (feedback.isBusy) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text("Test")
+                        }
+                    }
                 }
             }
 

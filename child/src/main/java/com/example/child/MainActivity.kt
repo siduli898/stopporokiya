@@ -123,7 +123,6 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
 
     if (!pairing.isPaired) {
         PairingScreen(
-            defaultVpsUrl = pairing.vpsUrl,
             feedback = feedback,
             onSubmitCode = viewModel::claimPairing,
             onOpenQrScanner = { label ->

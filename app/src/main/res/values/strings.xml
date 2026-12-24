@@ -11,10 +11,6 @@
     <!-- Onboarding & Auth -->
     <string name="welcome_title">Calm, private family safety</string>
     <string name="welcome_body">Private screen, camera, audio, safe zones, location, and PIN guard monitoring with low battery use.</string>
-    <string name="label_vps_url">Server URL (HTTPS)</string>
-    <string name="hint_vps_url">https://api.yourdomain.com</string>
-    <string name="action_test_connection">Test Connection</string>
-    <string name="action_server_settings">Server settings</string>
     <string name="action_done">Done</string>
     <string name="action_sign_in">Sign In</string>
     <string name="action_register">Create Account</string>
@@ -71,9 +67,9 @@
     <string name="action_clear_cache">Clear Offline Cache</string>
 
     <!-- Accessibility -->
-    <string name="cd_onboarding_hero">Calm illustration of family devices sheltered softly</string>
-    <string name="cd_empty_devices">Illustration of two paired smartphones linked safely</string>
-    <string name="cd_guard_shield">Illustration of a protective shield with keyhole</string>
+    <string name="cd_onboarding_hero">Astha interlocking rings emblem</string>
+    <string name="cd_empty_devices">Astha family safety mark</string>
+    <string name="cd_guard_shield">Astha protection emblem</string>
     <string name="cd_back">Navigate back</string>
     <string name="cd_pairing_qr">QR code for pairing child device</string>
     <string name="cd_refresh">Refresh</string>

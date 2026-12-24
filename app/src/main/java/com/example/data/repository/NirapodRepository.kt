@@ -712,7 +712,7 @@ class NirapodRepository(
 
     private fun friendlyNetworkError(ex: Throwable): String {
         return when (ex) {
-            is IOException -> "Unable to reach the server. Please check your internet connection."
+            is IOException -> "Unable to connect right now. Please check your internet connection."
             else -> ex.localizedMessage ?: "Unexpected connection error."
         }
     }

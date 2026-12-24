@@ -227,13 +227,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var unlockTimerJob: Job? = null
 
     init {
-        var restoredSavedUrl = false
         viewModelScope.launch {
             repository.authSession.collect { session ->
-                if (!restoredSavedUrl && session.vpsBaseUrl.isNotEmpty()) {
-                    restoredSavedUrl = true
+                if (session.lastPingMs != null) {
                     _authForm.value = _authForm.value.copy(
-                        vpsUrl = session.vpsBaseUrl,
                         lastLatencyMs = session.lastPingMs,
                     )
                 }
@@ -487,7 +484,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             _authForm.value = _authForm.value.copy(isSubmitting = true, errorMessage = null)
-            when (val result = repository.login(_authForm.value.vpsUrl, email, password)) {
+            when (val result = repository.login(DEFAULT_VPS_URL, email, password)) {
                 is UiResult.Success -> {
                     _authForm.value = _authForm.value.copy(isSubmitting = false, errorMessage = null)
                     _snackbar.tryEmit("Signed in successfully.")
@@ -506,7 +503,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             _authForm.value = _authForm.value.copy(isSubmitting = true, errorMessage = null)
-            when (val result = repository.register(_authForm.value.vpsUrl, name, email, password)) {
+            when (val result = repository.register(DEFAULT_VPS_URL, name, email, password)) {
                 is UiResult.Success -> {
                     _authForm.value = _authForm.value.copy(isSubmitting = false, errorMessage = null)
                     _snackbar.tryEmit("Account created with 3-day trial.")
