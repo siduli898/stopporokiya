@@ -49,6 +49,7 @@ import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Videocam
@@ -100,11 +101,13 @@ import kotlin.math.roundToInt
 data class PermissionChecklistState(
     val locationGranted: Boolean = false,
     val backgroundLocationGranted: Boolean = false,
+    val locationEnabled: Boolean = true,
     val cameraGranted: Boolean = false,
     val micGranted: Boolean = false,
     val notificationListenerEnabled: Boolean = false,
     val deviceAdminActive: Boolean = false,
     val batteryExempt: Boolean = false,
+    val autoRevokeDisabled: Boolean = true,
     val screenShareAuthorized: Boolean = false,
 )
 
@@ -273,10 +276,10 @@ fun MinimalHomeScreen(
 ) {
     val haptics = rememberChildHaptics()
     val readyCount = listOf(
-        perms.locationGranted,
+        perms.locationGranted && perms.backgroundLocationGranted && perms.locationEnabled,
         perms.cameraGranted && perms.micGranted,
         perms.notificationListenerEnabled,
-        perms.deviceAdminActive,
+        perms.deviceAdminActive && perms.autoRevokeDisabled,
     ).count { it }
 
     val pulseTransition = rememberInfiniteTransition(label = "shield_pulse")
@@ -398,8 +401,17 @@ fun MinimalHomeScreen(
                 )
                 Spacer(Modifier.height(10.dp))
                 SummaryLine("Core Setup", "$readyCount / 4 enabled")
+                SummaryLine(
+                    "24/7 GPS",
+                    when {
+                        !perms.locationGranted -> "Needs permission"
+                        !perms.backgroundLocationGranted -> "Set All the time"
+                        !perms.locationEnabled -> "GPS turned off"
+                        else -> "Always on"
+                    },
+                )
                 SummaryLine("Anti-Uninstall Guard", if (perms.deviceAdminActive) "Active" else "Needs setup")
-                SummaryLine("Live Notifications", if (perms.notificationListenerEnabled) "Active" else "Needs setup")
+                SummaryLine("Permissions Locked On", if (perms.autoRevokeDisabled) "Active" else "Turn off auto-reset")
                 SummaryLine("GPS Interval", formatIntervalLabel(pairing.locationIntervalSec))
             }
 
@@ -681,6 +693,7 @@ fun ProtectedSettingsScreen(
     onOpenNotificationAccess: () -> Unit,
     onRequestDeviceAdmin: () -> Unit,
     onRequestBatteryOpt: () -> Unit,
+    onOpenAutoRevokeSettings: () -> Unit,
     onRequestScreenCapture: () -> Unit,
     onTestHealth: () -> Unit,
     onCheckForUpdates: () -> Unit,
@@ -730,14 +743,20 @@ fun ProtectedSettingsScreen(
 
             ChecklistRow(
                 icon = Icons.Rounded.LocationOn,
-                title = "Location Access",
+                title = "Location Access (24/7)",
                 subtitle = when {
-                    !perms.locationGranted -> "Grant foreground location first for adaptive GPS."
-                    !perms.backgroundLocationGranted -> "Step 2: Tap to allow \"All the time\" for background tracking."
-                    else -> "Foreground & background GPS monitoring enabled."
+                    !perms.locationGranted -> "Step 1: Grant foreground location first for adaptive GPS."
+                    !perms.backgroundLocationGranted -> "Step 2: Select \"Allow all the time\" so location stays on forever."
+                    !perms.locationEnabled -> "Device GPS is off — turn on Location to resume live tracking."
+                    else -> "Always-on foreground & background GPS enabled."
                 },
-                granted = perms.locationGranted && perms.backgroundLocationGranted,
-                actionLabel = if (perms.locationGranted && !perms.backgroundLocationGranted) "Upgrade" else "Enable",
+                granted = perms.locationGranted && perms.backgroundLocationGranted && perms.locationEnabled,
+                actionLabel = when {
+                    perms.locationGranted && !perms.backgroundLocationGranted -> "Allow All"
+                    perms.locationGranted && perms.backgroundLocationGranted && !perms.locationEnabled -> "Turn On"
+                    else -> "Enable"
+                },
+                testTag = "child_perm_location_row",
                 onClick = {
                     haptics.tap()
                     onRequestLocation()
@@ -746,8 +765,13 @@ fun ProtectedSettingsScreen(
             ChecklistRow(
                 icon = Icons.Rounded.Videocam,
                 title = "Camera & Microphone",
-                subtitle = "On-demand live camera and audio sharing.",
+                subtitle = if (perms.cameraGranted && perms.micGranted) {
+                    "Granted once — kept permanently unless removed in Settings."
+                } else {
+                    "One-time grant for on-demand live camera and audio check-ins."
+                },
                 granted = perms.cameraGranted && perms.micGranted,
+                testTag = "child_perm_cam_mic_row",
                 onClick = {
                     haptics.tap()
                     onRequestCameraMic()
@@ -758,6 +782,7 @@ fun ProtectedSettingsScreen(
                 title = "Live Notification Tracking",
                 subtitle = "Forwards non-sensitive notification summaries to parent.",
                 granted = perms.notificationListenerEnabled,
+                testTag = "child_perm_notif_row",
                 onClick = {
                     haptics.tap()
                     onOpenNotificationAccess()
@@ -768,6 +793,7 @@ fun ProtectedSettingsScreen(
                 title = "Anti-Uninstall Device Admin",
                 subtitle = "Helps guard Astha Bird from unauthorized removal.",
                 granted = perms.deviceAdminActive,
+                testTag = "child_perm_admin_row",
                 onClick = {
                     haptics.tap()
                     onRequestDeviceAdmin()
@@ -778,20 +804,40 @@ fun ProtectedSettingsScreen(
                 title = "Battery Optimization Exemption",
                 subtitle = "Keeps protection active reliably in the background.",
                 granted = perms.batteryExempt,
+                testTag = "child_perm_battery_row",
                 onClick = {
                     haptics.tap()
                     onRequestBatteryOpt()
                 },
             )
             ChecklistRow(
+                icon = Icons.Outlined.VerifiedUser,
+                title = "Keep Permissions Active",
+                subtitle = if (perms.autoRevokeDisabled) {
+                    "Auto-reset is off — Android won't silently remove permissions."
+                } else {
+                    "Turn off \"Pause app activity if unused\" so permissions never expire."
+                },
+                granted = perms.autoRevokeDisabled,
+                actionLabel = "Fix",
+                testTag = "child_perm_autorevoke_row",
+                onClick = {
+                    haptics.tap()
+                    onOpenAutoRevokeSettings()
+                },
+            )
+            ChecklistRow(
                 icon = Icons.AutoMirrored.Outlined.ScreenShare,
                 title = "Authorize Live Screen Share",
                 subtitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    "Single-use consent per session on Android 14+."
+                    "Android 14+ OS requires fresh approval for each screen-share session."
+                } else if (perms.screenShareAuthorized) {
+                    "Authorized — reusable across sessions while Astha Bird stays running."
                 } else {
-                    "Allows on-demand live screen viewing."
+                    "One-time approval stays reusable while Astha Bird runs in the background."
                 },
                 granted = perms.screenShareAuthorized,
+                testTag = "child_perm_screen_row",
                 onClick = {
                     haptics.tap()
                     onRequestScreenCapture()
@@ -842,13 +888,19 @@ fun ProtectedSettingsScreen(
 
             ChildCard {
                 Text(
-                    text = "Keep Astha running reliably",
+                    text = "About Always-On Access",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "On Xiaomi, Oppo, Vivo, Realme, or Samsung phones, set Battery to Unrestricted and allow Autostart so Astha stays connected even after closing recent apps.",
+                    text = "Permissions (24/7 Location, Camera/Mic, Notifications, Anti-Uninstall) stay saved across reboots and closing from Recent Apps when Auto-Reset is off. Astha Bird also auto-restarts itself after a reboot, update, or swipe-close using a background watchdog.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "On Android 14+, screen sharing requires fresh approval after a session/reboot and silent background camera/mic starts may be paused — 24/7 GPS still reconnects automatically. On Xiaomi, Oppo, Vivo, Realme, or Samsung phones, enable Autostart and Unrestricted battery so the phone never blocks auto-restart (note: manual Force Stop in Android Settings pauses any app until opened once).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1005,6 +1057,7 @@ private fun ChecklistRow(
     subtitle: String,
     granted: Boolean,
     actionLabel: String = "Enable",
+    testTag: String? = null,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -1016,7 +1069,9 @@ private fun ChecklistRow(
             color = if (granted) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
         ),
         shadowElevation = 1.dp,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
     ) {
         Row(
             modifier = Modifier.padding(14.dp),

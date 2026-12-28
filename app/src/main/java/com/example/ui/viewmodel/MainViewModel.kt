@@ -131,6 +131,14 @@ data class VerifyEmailUiState(
     val isError: Boolean = false,
 )
 
+sealed interface AppStartupState {
+    data object Loading : AppStartupState
+    data object Onboarding : AppStartupState
+    data object SignedOut : AppStartupState
+    data object VerifyEmail : AppStartupState
+    data object Ready : AppStartupState
+}
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = (application as NirapodApplication).repository
     private val audioManager = application.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -139,7 +147,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val authSession: StateFlow<AuthSession> = repository.authSession
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
+            started = SharingStarted.Eagerly,
             initialValue = AuthSession(
                 vpsBaseUrl = "",
                 parentEmail = "",
@@ -149,6 +157,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 lastSyncAtMs = 0L,
             ),
         )
+
+    val startupState: StateFlow<AppStartupState> = combine(
+        repository.authSession,
+        repository.hasCompletedOnboarding,
+    ) { session, completedOnboarding ->
+        when {
+            session.isAuthenticated && session.emailVerified -> AppStartupState.Ready
+            session.isAuthenticated && !session.emailVerified -> AppStartupState.VerifyEmail
+            !completedOnboarding -> AppStartupState.Onboarding
+            else -> AppStartupState.SignedOut
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = AppStartupState.Loading,
+    )
+
+    private val _preferRegisterOnAuth = MutableStateFlow(false)
+    val preferRegisterOnAuth: StateFlow<Boolean> = _preferRegisterOnAuth.asStateFlow()
+
+    fun completeOnboarding(openRegister: Boolean) {
+        _preferRegisterOnAuth.value = openRegister
+        viewModelScope.launch {
+            repository.setOnboardingCompleted(true)
+        }
+    }
 
     val licenseInfo: StateFlow<LicenseInfo> = repository.licenseInfo
         .stateIn(

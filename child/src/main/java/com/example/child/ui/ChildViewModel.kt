@@ -13,6 +13,7 @@ import com.example.child.data.ClaimPairingRequest
 import com.example.child.data.DEFAULT_VPS_URL
 import com.example.child.data.VerifyPinRequest
 import com.example.child.data.VerifyUnlockRequest
+import com.example.child.receiver.BootReceiver
 import com.example.child.service.ChildProtectionService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -284,6 +285,12 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
 
     fun unpairLocally() {
         viewModelScope.launch {
+            app.mediaProjectionData = null
+            BootReceiver.cancelWatchdog(app)
+            val stopIntent = Intent(app, ChildProtectionService::class.java).apply {
+                action = ChildProtectionService.ACTION_STOP_PROTECTION
+            }
+            runCatching { app.startService(stopIntent) }
             app.stopService(Intent(app, ChildProtectionService::class.java))
             app.prefs.clearPairing()
             _settingsUnlocked.value = false

@@ -72,6 +72,7 @@ import com.example.ui.viewmodel.ResetPasswordUiState
 fun AuthOnboardingScreen(
     formState: AuthFormState,
     resetState: ResetPasswordUiState,
+    initialRegisterMode: Boolean = false,
     onSignIn: (email: String, password: String) -> Unit,
     onRegister: (name: String, email: String, password: String) -> Unit,
     onOpenForgotPassword: (email: String) -> Unit,
@@ -80,7 +81,7 @@ fun AuthOnboardingScreen(
     onConfirmPasswordReset: (code: String, newPassword: String) -> Unit,
 ) {
     val haptics = rememberNirapodHaptics()
-    var isRegisterMode by remember { mutableStateOf(false) }
+    var isRegisterMode by remember(initialRegisterMode) { mutableStateOf(initialRegisterMode) }
     var fullName by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }

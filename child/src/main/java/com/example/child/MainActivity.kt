@@ -8,6 +8,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -29,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -70,6 +72,7 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
     val unlocked by viewModel.settingsUnlocked.collectAsStateWithLifecycle()
 
     var perms by remember { mutableStateOf(checkPermissions(context, app)) }
+    var askedBgLocationOnce by remember { mutableStateOf(false) }
     var pendingDeviceName by remember { mutableStateOf(Build.MODEL ?: "Child Phone") }
 
     DisposableEffect(lifecycleOwner) {
@@ -148,15 +151,27 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
             feedback = feedback,
             updateState = updateState,
             onRequestLocation = {
-                if (!perms.locationGranted) {
-                    camPermLauncher.launch(
-                        arrayOf(
-                            Manifest.permission.ACCESS_FINE_LOCATION,
-                            Manifest.permission.ACCESS_COARSE_LOCATION,
-                        ),
-                    )
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !perms.backgroundLocationGranted) {
-                    bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                when {
+                    !perms.locationGranted -> {
+                        camPermLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION,
+                            ),
+                        )
+                    }
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !perms.backgroundLocationGranted -> {
+                        if (!askedBgLocationOnce) {
+                            askedBgLocationOnce = true
+                            bgLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                        } else {
+                            openAppDetailsSettings(context)
+                        }
+                    }
+                    !perms.locationEnabled -> {
+                        runCatching { context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+                            .onFailure { openAppDetailsSettings(context) }
+                    }
                 }
             },
             onRequestCameraMic = {
@@ -183,6 +198,17 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
                 }
                 runCatching { context.startActivity(intent) }
             },
+            onOpenAutoRevokeSettings = {
+                val unusedIntent = runCatching {
+                    IntentCompat.createManageUnusedAppRestrictionsIntent(context, context.packageName)
+                }.getOrNull()
+                if (unusedIntent != null) {
+                    runCatching { context.startActivity(unusedIntent) }
+                        .onFailure { openAppDetailsSettings(context) }
+                } else {
+                    openAppDetailsSettings(context)
+                }
+            },
             onRequestScreenCapture = {
                 val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                 screenCapLauncher.launch(mpm.createScreenCaptureIntent())
@@ -202,6 +228,13 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
     }
 }
 
+private fun openAppDetailsSettings(context: Context) {
+    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.fromParts("package", context.packageName, null)
+    }
+    runCatching { context.startActivity(intent) }
+}
+
 private fun checkPermissions(context: Context, app: ChildApplication): PermissionChecklistState {
     val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
     val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -209,6 +242,20 @@ private fun checkPermissions(context: Context, app: ChildApplication): Permissio
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
     } else {
         fine || coarse
+    }
+    val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+    val gpsEnabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        lm.isLocationEnabled
+    } else {
+        runCatching {
+            lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+        }.getOrDefault(false)
+    }
+    val autoRevokeDisabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        runCatching { context.packageManager.isAutoRevokeWhitelisted }.getOrDefault(true)
+    } else {
+        true
     }
     val cam = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     val mic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -220,11 +267,13 @@ private fun checkPermissions(context: Context, app: ChildApplication): Permissio
     return PermissionChecklistState(
         locationGranted = fine || coarse,
         backgroundLocationGranted = bgLocation,
+        locationEnabled = gpsEnabled,
         cameraGranted = cam,
         micGranted = mic,
         notificationListenerEnabled = notifEnabled,
         deviceAdminActive = adminActive,
         batteryExempt = batteryExempt,
+        autoRevokeDisabled = autoRevokeDisabled,
         screenShareAuthorized = app.mediaProjectionData != null,
     )
 }

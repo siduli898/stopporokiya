@@ -1,8 +1,10 @@
 package com.example.child.service
 
 import android.app.Notification
+import android.content.Intent
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import androidx.core.content.ContextCompat
 import com.example.child.ChildApplication
 import com.example.child.data.NotificationUploadRequest
 import kotlinx.coroutines.CoroutineScope
@@ -18,6 +20,22 @@ import kotlinx.coroutines.launch
  */
 class ChildNotificationListener : NotificationListenerService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        val app = applicationContext as? ChildApplication ?: return
+        scope.launch {
+            runCatching {
+                val state = app.prefs.pairingState.first()
+                if (state.isPaired && !ChildProtectionService.isRunning) {
+                    val svc = Intent(app, ChildProtectionService::class.java).apply {
+                        putExtra(ChildProtectionService.EXTRA_FROM_BACKGROUND, true)
+                    }
+                    ContextCompat.startForegroundService(app, svc)
+                }
+            }
+        }
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         sbn ?: return

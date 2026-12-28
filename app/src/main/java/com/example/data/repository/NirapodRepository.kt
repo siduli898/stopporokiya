@@ -77,6 +77,7 @@ class NirapodRepository(
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val authSession: Flow<AuthSession> = prefs.authSession
+    val hasCompletedOnboarding: Flow<Boolean> = prefs.hasCompletedOnboarding
     val licenseInfo: Flow<LicenseInfo> = prefs.licenseInfo
     val appSettings: Flow<AppSettings> = prefs.appSettings
     val connectionState: StateFlow<ConnectionState> = signaling.connectionState
@@ -946,6 +947,10 @@ class NirapodRepository(
                 UiResult.Error(friendlyNetworkError(ex))
             }
         }
+
+    suspend fun setOnboardingCompleted(completed: Boolean = true) {
+        prefs.setOnboardingCompleted(completed)
+    }
 
     suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
         prefs.updateSettings(transform)

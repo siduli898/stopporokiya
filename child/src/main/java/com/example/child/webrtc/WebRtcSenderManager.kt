@@ -73,6 +73,7 @@ class WebRtcSenderManager(
         onAnswerCreated: (String) -> Unit,
         onIceCandidate: (sdpMid: String, sdpMLineIndex: Int, candidate: String) -> Unit,
         onEnded: (String) -> Unit,
+        onProjectionRevoked: () -> Unit = {},
     ) {
         stop()
         activeSessionId = sessionId
@@ -157,7 +158,14 @@ class WebRtcSenderManager(
         if (mode == "camera_front" || mode == "camera_back") {
             val capturer = createCameraCapturer(preferFront = mode == "camera_front")
             if (capturer != null) {
-                startVideoTrack(pc, capturer, width, height, fps)
+                val ok = runCatching {
+                    startVideoTrack(pc, capturer, width, height, fps)
+                }.isSuccess
+                if (!ok) {
+                    notifyEnded("Camera could not be started on the child device.")
+                    stop()
+                    return
+                }
             } else {
                 notifyEnded("Camera permission not granted or camera unavailable.")
                 stop()
@@ -168,12 +176,21 @@ class WebRtcSenderManager(
                 mediaProjectionData,
                 object : MediaProjection.Callback() {
                     override fun onStop() {
+                        onProjectionRevoked()
                         notifyEnded("Screen sharing stopped on child device.")
                         stop()
                     }
                 },
             )
-            startVideoTrack(pc, capturer, width, height, fps)
+            val started = runCatching {
+                startVideoTrack(pc, capturer, width, height, fps)
+            }
+            if (started.isFailure) {
+                onProjectionRevoked()
+                notifyEnded("Screen sharing needs fresh approval on the child device.")
+                stop()
+                return
+            }
         } else if (mode == "screen") {
             notifyEnded("Screen sharing permission not granted yet on child device.")
             stop()

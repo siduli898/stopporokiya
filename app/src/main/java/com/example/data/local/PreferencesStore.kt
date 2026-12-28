@@ -48,6 +48,7 @@ class PreferencesStore(private val context: Context) {
         val LOCATION_INTERVAL_SEC = intPreferencesKey("location_interval_sec")
         val NOTIFY_BATTERY_LOW = booleanPreferencesKey("notify_battery_low")
         val NOTIFY_GUARD_CHANGE = booleanPreferencesKey("notify_guard_change")
+        val HAS_COMPLETED_ONBOARDING = booleanPreferencesKey("has_completed_onboarding")
     }
 
     val authSession: Flow<AuthSession> = context.nirapodDataStore.data.map { prefs ->
@@ -65,6 +66,11 @@ class PreferencesStore(private val context: Context) {
             lastPingMs = prefs[Keys.LAST_PING_MS],
             lastSyncAtMs = prefs[Keys.LAST_SYNC_AT_MS] ?: 0L,
         )
+    }
+
+    val hasCompletedOnboarding: Flow<Boolean> = context.nirapodDataStore.data.map { prefs ->
+        val hasToken = prefs[Keys.ACCESS_TOKEN_ENC].orEmpty().isNotEmpty()
+        (prefs[Keys.HAS_COMPLETED_ONBOARDING] ?: false) || hasToken
     }
 
     val licenseInfo: Flow<LicenseInfo> = context.nirapodDataStore.data.map { prefs ->
@@ -136,6 +142,13 @@ class PreferencesStore(private val context: Context) {
             prefs[Keys.TRIAL_ELIGIBLE] = trialEligible
             prefs[Keys.SESSION_ID] = sessionId
             prefs[Keys.LAST_SYNC_AT_MS] = System.currentTimeMillis()
+            prefs[Keys.HAS_COMPLETED_ONBOARDING] = true
+        }
+    }
+
+    suspend fun setOnboardingCompleted(completed: Boolean = true) {
+        context.nirapodDataStore.edit { prefs ->
+            prefs[Keys.HAS_COMPLETED_ONBOARDING] = completed
         }
     }
 

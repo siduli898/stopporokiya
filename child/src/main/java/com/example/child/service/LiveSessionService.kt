@@ -256,6 +256,7 @@ class LiveSessionService : Service() {
 
     override fun onDestroy() {
         pendingOnReady = null
+        pendingOnFailed = null
         super.onDestroy()
     }
 

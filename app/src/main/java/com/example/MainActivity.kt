@@ -4,10 +4,12 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -64,9 +66,12 @@ import com.example.ui.screens.GuardScreen
 import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.LiveMapScreen
 import com.example.ui.screens.LiveSessionScreen
+import com.example.ui.screens.NewUserOnboardingScreen
 import com.example.ui.screens.PairingSheet
+import com.example.ui.screens.StartupSplashScreen
 import com.example.ui.screens.VerifyEmailScreen
 import com.example.ui.theme.NirapodTheme
+import com.example.ui.viewmodel.AppStartupState
 import com.example.ui.viewmodel.MainViewModel
 
 const val ROUTE_HOME = "home"
@@ -104,6 +109,8 @@ class MainActivity : ComponentActivity() {
 private fun NirapodParentApp(
     viewModel: MainViewModel = viewModel(),
 ) {
+    val startupState by viewModel.startupState.collectAsStateWithLifecycle()
+    val preferRegisterOnAuth by viewModel.preferRegisterOnAuth.collectAsStateWithLifecycle()
     val authSession by viewModel.authSession.collectAsStateWithLifecycle()
     val authForm by viewModel.authForm.collectAsStateWithLifecycle()
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
@@ -164,28 +171,39 @@ private fun NirapodParentApp(
         return
     }
 
-    if (!authSession.isAuthenticated) {
-        AuthOnboardingScreen(
-            formState = authForm,
-            resetState = resetPasswordState,
-            onSignIn = viewModel::signIn,
-            onRegister = viewModel::register,
-            onOpenForgotPassword = viewModel::openForgotPassword,
-            onDismissForgotPassword = viewModel::dismissForgotPassword,
-            onRequestPasswordReset = viewModel::requestPasswordReset,
-            onConfirmPasswordReset = viewModel::confirmPasswordReset,
-        )
-        return
-    }
-
-    if (!authSession.emailVerified) {
-        VerifyEmailScreen(
-            email = authSession.parentEmail,
-            state = verifyEmailState,
-            onVerify = viewModel::verifyEmailOtp,
-            onResend = viewModel::resendVerificationOtp,
-            onSignOut = viewModel::signOut,
-        )
+    if (startupState != AppStartupState.Ready) {
+        AnimatedContent(
+            targetState = startupState,
+            transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
+            label = "startup_gate_transition",
+        ) { gate ->
+            when (gate) {
+                AppStartupState.Loading -> StartupSplashScreen()
+                AppStartupState.Onboarding -> NewUserOnboardingScreen(
+                    onGetStarted = { viewModel.completeOnboarding(openRegister = true) },
+                    onSkipToSignIn = { viewModel.completeOnboarding(openRegister = false) },
+                )
+                AppStartupState.SignedOut -> AuthOnboardingScreen(
+                    formState = authForm,
+                    resetState = resetPasswordState,
+                    initialRegisterMode = preferRegisterOnAuth,
+                    onSignIn = viewModel::signIn,
+                    onRegister = viewModel::register,
+                    onOpenForgotPassword = viewModel::openForgotPassword,
+                    onDismissForgotPassword = viewModel::dismissForgotPassword,
+                    onRequestPasswordReset = viewModel::requestPasswordReset,
+                    onConfirmPasswordReset = viewModel::confirmPasswordReset,
+                )
+                AppStartupState.VerifyEmail -> VerifyEmailScreen(
+                    email = authSession.parentEmail,
+                    state = verifyEmailState,
+                    onVerify = viewModel::verifyEmailOtp,
+                    onResend = viewModel::resendVerificationOtp,
+                    onSignOut = viewModel::signOut,
+                )
+                AppStartupState.Ready -> Unit
+            }
+        }
         return
     }
 

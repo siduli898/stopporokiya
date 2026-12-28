@@ -70,6 +70,12 @@ class ChildProtectionService : Service() {
         private const val CHANNEL_ID = "astha_child_status"
         private const val NOTIF_ID = 4201
         private const val RESTART_REQUEST_CODE = 4299
+        const val EXTRA_FROM_BACKGROUND = "extra_from_background"
+        const val ACTION_STOP_PROTECTION = "com.example.child.ACTION_STOP_PROTECTION"
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -77,6 +83,7 @@ class ChildProtectionService : Service() {
     private var commandJob: Job? = null
     private var policySyncJob: Job? = null
     private var pendingMode: String = "screen"
+    private var activeStreamMode: String? = null
     private var pendingQuality: String = "eco_480p_10"
     private var currentIntervalSec: Int = 120
 
@@ -85,6 +92,7 @@ class ChildProtectionService : Service() {
     private var connectivityManager: ConnectivityManager? = null
     private var activeCancellationToken: CancellationTokenSource? = null
     private var isForegroundStarted = false
+    private var startedLocationOnlyFromBackground = false
     private var isNetworkCallbackRegistered = false
     private var isShuttingDownIntentionally = false
 
@@ -122,8 +130,8 @@ class ChildProtectionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         createNotificationChannel()
-        ensureForeground()
         locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
         fusedClient = runCatching { LocationServices.getFusedLocationProviderClient(this) }.getOrNull()
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -132,13 +140,35 @@ class ChildProtectionService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        ensureForeground()
+        if (intent?.action == ACTION_STOP_PROTECTION) {
+            isShuttingDownIntentionally = true
+            BootReceiver.cancelWatchdog(this)
+            LiveSessionService.stop(this)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val fromBackground = intent?.getBooleanExtra(EXTRA_FROM_BACKGROUND, false) == true
+        if (fromBackground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            startedLocationOnlyFromBackground = true
+        } else if (!fromBackground) {
+            startedLocationOnlyFromBackground = false
+        }
+
+        if (!ensureForeground(locationOnlyFromBackground = startedLocationOnlyFromBackground)) {
+            Log.w(TAG, "Unable to enter foreground safely; keeping watchdog scheduled")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        BootReceiver.scheduleWatchdog(this)
         scope.launch {
             val app = application as ChildApplication
             val state = app.prefs.pairingState.first()
             val token = app.prefs.getDeviceToken()
             if (!state.isPaired || token.isEmpty()) {
                 isShuttingDownIntentionally = true
+                BootReceiver.cancelWatchdog(this@ChildProtectionService)
                 LiveSessionService.stop(this@ChildProtectionService)
                 stopSelf()
                 return@launch
@@ -180,8 +210,11 @@ class ChildProtectionService : Service() {
         }
     }
 
-    private fun ensureForeground() {
-        val fgType = resolveCalmForegroundType()
+    private fun ensureForeground(locationOnlyFromBackground: Boolean = startedLocationOnlyFromBackground): Boolean {
+        val fgType = resolveCalmForegroundType(locationOnlyFromBackground)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && fgType == 0) {
+            return isForegroundStarted
+        }
         val ok = runCatching {
             ServiceCompat.startForeground(
                 this,
@@ -190,27 +223,59 @@ class ChildProtectionService : Service() {
                 fgType,
             )
             true
+        }.onFailure { err ->
+            Log.w(TAG, "startForeground failed for mask=$fgType (bg=$locationOnlyFromBackground)", err)
         }.getOrDefault(false)
         if (ok) {
             isForegroundStarted = true
-        } else if (!isForegroundStarted) {
-            // Fallback to pure dataSync if location FGS type is blocked by OS state
+            return true
+        }
+        if (isForegroundStarted) return true
+
+        // Android 15+ blocks dataSync from BOOT_COMPLETED; fallback to location-only if permitted
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && hasAnyLocationPermission()) {
+            val locationOk = runCatching {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIF_ID,
+                    buildNotification(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION,
+                )
+                true
+            }.getOrDefault(false)
+            if (locationOk) {
+                isForegroundStarted = true
+                startedLocationOnlyFromBackground = true
+                return true
+            }
+        }
+
+        // Last-resort dataSync fallback on older Android versions or foreground starts
+        if (!locationOnlyFromBackground) {
             val fallbackType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             } else {
                 0
             }
-            runCatching {
+            val dataOk = runCatching {
                 ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(), fallbackType)
-                isForegroundStarted = true
+                true
             }.onFailure {
                 Log.e(TAG, "Unable to start foreground protection service", it)
+            }.getOrDefault(false)
+            if (dataOk) {
+                isForegroundStarted = true
+                return true
             }
         }
+        return false
     }
 
-    private fun resolveCalmForegroundType(): Int {
+    private fun resolveCalmForegroundType(locationOnlyFromBackground: Boolean): Int {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
+        if (locationOnlyFromBackground) {
+            return if (hasAnyLocationPermission()) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0
+        }
         var mask = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         if (hasAnyLocationPermission()) {
             mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
@@ -222,6 +287,28 @@ class ChildProtectionService : Service() {
         val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         return fine || coarse
+    }
+
+    private fun hasBackgroundLocationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return hasAnyLocationPermission()
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun isAutoRevokeEnabled(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        return runCatching { !packageManager.isAutoRevokeWhitelisted }.getOrDefault(false)
+    }
+
+    private fun resolveProtectionSignalStatus(): String {
+        if (!hasAnyLocationPermission()) return "No Loc Perm"
+        if (!hasBackgroundLocationPermission()) return "FG Loc Only"
+        if (!isDeviceLocationEnabled()) return "GPS Off"
+        if (isAutoRevokeEnabled()) return "Auto-Reset On"
+        return "Good"
+    }
+
+    private fun isSingleUseProjectionOs(): Boolean {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
     }
 
     private fun isDeviceLocationEnabled(): Boolean {
@@ -279,6 +366,7 @@ class ChildProtectionService : Service() {
                             mode = modeSnapshot,
                             hasProjection = app.mediaProjectionData != null,
                             onReady = { micIncluded ->
+                                activeStreamMode = modeSnapshot
                                 app.webRtcSender.startFromOffer(
                                     sessionId = cmd.sessionId,
                                     mode = modeSnapshot,
@@ -290,17 +378,28 @@ class ChildProtectionService : Service() {
                                     onAnswerCreated = { sdp -> app.signaling.sendAnswer(cmd.sessionId, sdp) },
                                     onIceCandidate = { mid, idx, cand -> app.signaling.sendIce(cmd.sessionId, mid, idx, cand) },
                                     onEnded = { reason ->
-                                        if (modeSnapshot == "screen") {
+                                        if (modeSnapshot == "screen" && isSingleUseProjectionOs()) {
                                             app.mediaProjectionData = null
+                                        }
+                                        if (activeStreamMode == modeSnapshot) {
+                                            activeStreamMode = null
                                         }
                                         LiveSessionService.stop(this@ChildProtectionService)
                                         app.signaling.sendStreamEnded(cmd.sessionId, reason)
                                     },
+                                    onProjectionRevoked = {
+                                        app.mediaProjectionData = null
+                                    },
                                 )
                             },
                             onFailed = { reason ->
-                                if (modeSnapshot == "screen") {
+                                if (modeSnapshot == "screen" &&
+                                    (isSingleUseProjectionOs() || reason.contains("approval", ignoreCase = true))
+                                ) {
                                     app.mediaProjectionData = null
+                                }
+                                if (activeStreamMode == modeSnapshot) {
+                                    activeStreamMode = null
                                 }
                                 app.signaling.sendStreamEnded(cmd.sessionId, reason)
                             },
@@ -312,8 +411,10 @@ class ChildProtectionService : Service() {
                     is ChildSignalCommand.StreamCommand -> {
                         when (cmd.command) {
                             "stop" -> {
+                                val stoppingMode = activeStreamMode ?: pendingMode
+                                activeStreamMode = null
                                 app.webRtcSender.stop()
-                                if (pendingMode == "screen") {
+                                if (stoppingMode == "screen" && isSingleUseProjectionOs()) {
                                     app.mediaProjectionData = null
                                 }
                                 LiveSessionService.stop(this@ChildProtectionService)
@@ -393,7 +494,7 @@ class ChildProtectionService : Service() {
                 HeartbeatRequest(
                     batteryPercent = battery.first,
                     isCharging = battery.second,
-                    signalQuality = if (hasAnyLocationPermission()) "Good" else "No GPS",
+                    signalQuality = resolveProtectionSignalStatus(),
                     deviceAdminActive = adminActive,
                     isOnline = true,
                 ),
@@ -612,6 +713,7 @@ class ChildProtectionService : Service() {
     }
 
     override fun onDestroy() {
+        isRunning = false
         val app = application as ChildApplication
         activeCancellationToken?.cancel()
         if (isNetworkCallbackRegistered) {
@@ -627,6 +729,9 @@ class ChildProtectionService : Service() {
         commandJob?.cancel()
         policySyncJob?.cancel()
         scope.cancel()
+        if (!isShuttingDownIntentionally) {
+            scheduleRestartAlarm()
+        }
         super.onDestroy()
     }
 
