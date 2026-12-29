@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -57,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
@@ -135,6 +138,7 @@ fun AccountLicenseScreen(
             modifier = Modifier
                 .widthIn(max = 620.dp)
                 .fillMaxSize()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -157,13 +161,18 @@ fun AccountLicenseScreen(
                             text = authSession.parentName.ifBlank { "Parent Account" },
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = authSession.parentEmail,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    Spacer(Modifier.width(8.dp))
                     ConnectionStatusPill(state = connectionState)
                 }
                 Spacer(Modifier.height(10.dp))
@@ -211,7 +220,7 @@ fun AccountLicenseScreen(
                     ) {
                         Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Edit Name", maxLines = 1)
+                        Text("Edit Name", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     OutlinedButton(
                         onClick = {
@@ -226,7 +235,7 @@ fun AccountLicenseScreen(
                     ) {
                         Icon(Icons.Outlined.LockReset, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Password", maxLines = 1)
+                        Text("Password", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -524,8 +533,9 @@ fun AccountLicenseScreen(
                             shape = SegmentedButtonDefaults.itemShape(idx, VideoQualityPreset.entries.size),
                         ) {
                             Text(
-                                text = "${preset.label} ${preset.detail.substringBefore(" •")}",
+                                text = "${preset.detail.substringBefore(" •")} ${preset.label}",
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -549,7 +559,7 @@ fun AccountLicenseScreen(
                             },
                             shape = SegmentedButtonDefaults.itemShape(idx, timers.size),
                         ) {
-                            Text("$min min")
+                            Text("$min min", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -672,7 +682,9 @@ fun AccountLicenseScreen(
                             onCheckForUpdates()
                         },
                         enabled = !updateState.isChecking,
-                        modifier = Modifier.testTag("check_updates_button"),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("check_updates_button"),
                         shape = MaterialTheme.shapes.medium,
                     ) {
                         if (updateState.isChecking) {
@@ -681,7 +693,11 @@ fun AccountLicenseScreen(
                                 strokeWidth = 2.dp,
                             )
                         } else {
-                            Text(stringResource(R.string.action_check_updates))
+                            Text(
+                                text = stringResource(R.string.action_check_updates),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
@@ -713,7 +729,7 @@ fun AccountLicenseScreen(
                 ) {
                     Icon(Icons.Outlined.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Clear Cache")
+                    Text("Clear Cache", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 TextButton(
                     onClick = {
@@ -735,6 +751,8 @@ fun AccountLicenseScreen(
                     Text(
                         text = stringResource(R.string.action_sign_out),
                         color = MaterialTheme.colorScheme.error,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

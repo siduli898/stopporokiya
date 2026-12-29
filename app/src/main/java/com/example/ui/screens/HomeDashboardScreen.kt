@@ -14,6 +14,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -51,6 +53,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -87,6 +90,7 @@ import com.example.ui.components.TrialBadgePill
 import com.example.ui.components.rememberNirapodHaptics
 import com.example.ui.theme.ambientSageBackdrop
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeDashboardScreen(
     authSession: AuthSession,
@@ -208,10 +212,10 @@ fun HomeDashboardScreen(
                             }
                         }
 
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             ConnectionStatusPill(state = connectionState)
                             TrialBadgePill(license = licenseInfo, onClick = onOpenAccount)
@@ -244,7 +248,7 @@ fun HomeDashboardScreen(
                             ) {
                                 Surface(
                                     shape = androidx.compose.foundation.shape.CircleShape,
-                                    color = androidx.compose.ui.graphics.Color.White,
+                                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
                                     shadowElevation = 3.dp,
                                     modifier = Modifier.size(104.dp),
                                 ) {
@@ -468,6 +472,7 @@ fun HomeDashboardScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChildDeviceCard(
     device: ChildDevice,
@@ -559,50 +564,56 @@ private fun ChildDeviceCard(
 
         Spacer(Modifier.height(12.dp))
 
-        // Guard badge, Lock status & last seen row
-        Row(
+        // Guard badge, Lock status & last seen row (wraps cleanly on narrow phones)
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = if (device.antiUninstallEnabled) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                } else {
+                    MaterialTheme.colorScheme.tertiaryContainer
+                },
             ) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = if (device.antiUninstallEnabled) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
-                    } else {
-                        MaterialTheme.colorScheme.tertiaryContainer
-                    },
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Shield,
-                            contentDescription = null,
-                            tint = if (device.antiUninstallEnabled) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onTertiaryContainer
-                            },
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = if (device.antiUninstallEnabled) "PIN Locked" else "Guard Off",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (device.antiUninstallEnabled) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onTertiaryContainer
-                            },
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Outlined.Shield,
+                        contentDescription = null,
+                        tint = if (device.antiUninstallEnabled) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        },
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = if (device.antiUninstallEnabled) "PIN Locked" else "Guard Off",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        color = if (device.antiUninstallEnabled) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        },
+                    )
                 }
+            }
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(50))
+                    .clickable(enabled = !lockUiBusy, onClick = onToggleLock)
+                    .testTag("home_lock_toggle_${device.id}"),
+                contentAlignment = Alignment.Center,
+            ) {
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = if (device.isLocked) {
@@ -610,13 +621,9 @@ private fun ChildDeviceCard(
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerHigh
                     },
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable(enabled = !lockUiBusy, onClick = onToggleLock)
-                        .testTag("home_lock_toggle_${device.id}"),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -633,6 +640,7 @@ private fun ChildDeviceCard(
                         Text(
                             text = if (device.isLocked) "Locked" else "Lock",
                             style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
                             color = if (device.isLocked) {
                                 MaterialTheme.colorScheme.onErrorContainer
                             } else {
@@ -646,6 +654,8 @@ private fun ChildDeviceCard(
                 text = "Seen ${Formatters.formatRelativeTime(device.lastSeenAt)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
 

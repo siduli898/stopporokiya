@@ -66,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -195,7 +196,7 @@ private fun LockScreenContent(onUnlocked: () -> Unit) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.large,
-                color = Color.White,
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 shadowElevation = 3.dp,
             ) {
@@ -229,7 +230,11 @@ private fun LockScreenContent(onUnlocked: () -> Unit) {
                 ) {
                     Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Call Parent ($callbackNumber)")
+                    Text(
+                        text = "Call Parent ($callbackNumber)",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
 
@@ -248,7 +253,7 @@ private fun LockScreenContent(onUnlocked: () -> Unit) {
                 ) {
                     Icon(Icons.Rounded.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Unlock with Parent PIN")
+                    Text("Unlock with Parent PIN", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             } else {
                 Surface(

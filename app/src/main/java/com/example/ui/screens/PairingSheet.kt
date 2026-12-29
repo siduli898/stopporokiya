@@ -18,10 +18,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.QrCode2
@@ -52,6 +56,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -88,6 +93,9 @@ fun PairingSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 24.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -96,19 +104,20 @@ fun PairingSheet(
                 text = stringResource(R.string.pairing_title),
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
             )
             Text(
                 text = if (selectedTab == 0) {
                     stringResource(R.string.pairing_subtitle)
                 } else {
-                    "Factory-reset the child phone, tap the welcome screen 6 times, and scan this setup QR for strict Device Owner protection."
+                    "Optional upgrade: factory-reset the child phone, tap the welcome screen 6 times, and scan this setup QR for strict Device Owner protection."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
 
-            val tabs = listOf("Pairing Code", "Device Owner QR")
+            val tabs = listOf("Standard Code", "Owner QR")
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 tabs.forEachIndexed { idx, label ->
                     SegmentedButton(
@@ -123,7 +132,7 @@ fun PairingSheet(
                         shape = SegmentedButtonDefaults.itemShape(idx, tabs.size),
                         modifier = Modifier.testTag(if (idx == 0) "pairing_tab_code" else "pairing_tab_owner_qr"),
                     ) {
-                        Text(label, maxLines = 1)
+                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -307,7 +316,7 @@ fun PairingSheet(
                                     ) {
                                         Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text(stringResource(R.string.action_copy_code))
+                                        Text(stringResource(R.string.action_copy_code), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     Button(
                                         onClick = {
@@ -329,7 +338,7 @@ fun PairingSheet(
                                     ) {
                                         Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text(stringResource(R.string.action_share_code))
+                                        Text(stringResource(R.string.action_share_code), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                             }
@@ -477,7 +486,7 @@ private fun DeviceOwnerProvisioningTab(
             ) {
                 Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Refresh")
+                Text("Refresh", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Button(
                 onClick = {
@@ -494,7 +503,7 @@ private fun DeviceOwnerProvisioningTab(
             ) {
                 Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Copy ADB")
+                Text("Copy ADB", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

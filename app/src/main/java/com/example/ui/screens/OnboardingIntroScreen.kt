@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -27,8 +28,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.outlined.Lock
@@ -60,6 +63,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ui.components.rememberNirapodHaptics
@@ -122,7 +126,7 @@ fun StartupSplashScreen() {
                 )
                 Surface(
                     shape = RoundedCornerShape(26.dp),
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
                     shadowElevation = 4.dp,
                     modifier = Modifier.size(88.dp),
@@ -219,7 +223,7 @@ fun NewUserOnboardingScreen(
             ) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
                     shadowElevation = 2.dp,
                 ) {
                     Row(
@@ -267,12 +271,13 @@ fun NewUserOnboardingScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 4.dp),
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 4.dp, vertical = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
                     OnboardingVisualCard(visualType = page.visualType)
-                    Spacer(Modifier.height(30.dp))
+                    Spacer(Modifier.height(24.dp))
                     Text(
                         text = page.title,
                         style = MaterialTheme.typography.headlineLarge,
@@ -358,7 +363,7 @@ fun NewUserOnboardingScreen(
                     .height(48.dp)
                     .testTag("onboarding_sign_in_button"),
             ) {
-                Text("Already have an account? Sign In")
+                Text("Already have an account? Sign In", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -368,31 +373,34 @@ fun NewUserOnboardingScreen(
 private fun OnboardingVisualCard(visualType: Int) {
     Surface(
         shape = MaterialTheme.shapes.extraLarge,
-        color = Color.White,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
         border = BorderStroke(
             width = 1.dp,
             brush = Brush.verticalGradient(
-                listOf(Color.White, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                listOf(
+                    MaterialTheme.colorScheme.surfaceContainerLowest,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                ),
             ),
         ),
         shadowElevation = 5.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .height(232.dp),
+            .heightIn(min = 216.dp),
     ) {
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
                 .background(
                     Brush.linearGradient(
                         colors = listOf(
-                            Color(0xFFFFFFFF),
-                            Color(0xFFF3F6FA),
-                            Color(0xFFFAF5EF),
+                            MaterialTheme.colorScheme.surfaceContainerLowest,
+                            MaterialTheme.colorScheme.surfaceContainerLow,
+                            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f),
                         ),
                     ),
                 )
-                .padding(24.dp),
+                .padding(20.dp),
             contentAlignment = Alignment.Center,
         ) {
             when (visualType) {
@@ -401,24 +409,33 @@ private fun OnboardingVisualCard(visualType: Int) {
                     contentDescription = stringResource(R.string.cd_onboarding_hero),
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 12.dp, vertical = 18.dp),
+                        .fillMaxWidth()
+                        .height(172.dp)
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
                 )
                 1 -> Column(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        FeatureIconTile(Icons.Rounded.LocationOn, "24/7 GPS")
-                        FeatureIconTile(Icons.Rounded.ScreenShare, "Screen")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        FeatureIconTile(Icons.Rounded.LocationOn, "24/7 GPS", Modifier.weight(1f))
+                        FeatureIconTile(Icons.Rounded.ScreenShare, "Screen", Modifier.weight(1f))
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        FeatureIconTile(Icons.Rounded.Videocam, "Camera")
-                        FeatureIconTile(Icons.Outlined.Mic, "Audio")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        FeatureIconTile(Icons.Rounded.Videocam, "Camera", Modifier.weight(1f))
+                        FeatureIconTile(Icons.Outlined.Mic, "Audio", Modifier.weight(1f))
                     }
                 }
                 else -> Column(
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     FeatureWidePill(
@@ -443,16 +460,22 @@ private fun OnboardingVisualCard(visualType: Int) {
 }
 
 @Composable
-private fun FeatureIconTile(icon: ImageVector, label: String) {
+private fun FeatureIconTile(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+) {
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
         shadowElevation = 2.dp,
-        modifier = Modifier.width(126.dp),
+        modifier = modifier,
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -474,6 +497,8 @@ private fun FeatureIconTile(icon: ImageVector, label: String) {
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

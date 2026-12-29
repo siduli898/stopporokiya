@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LocationOn
@@ -183,31 +182,6 @@ private fun NirapodParentApp(
         }
     }
 
-    // Active full-screen live session overlays everything cleanly
-    if (liveSession.isActive) {
-        LiveSessionScreen(
-            state = liveSession,
-            rtcPeerState = rtcPeerState,
-            hasVideoFrame = hasVideoFrame,
-            eglBase = viewModel.webRtc.eglBase,
-            onAttachRenderer = viewModel::attachVideoRenderer,
-            onDetachRenderer = viewModel::detachVideoRenderer,
-            onToggleQuality = viewModel::toggleSessionQuality,
-            onSwitchCamera = viewModel::switchCameraLens,
-            onToggleMute = viewModel::toggleMute,
-            onToggleSpeaker = viewModel::toggleSpeakerRoute,
-            onSnapshotFeedback = { msg ->
-                android.widget.Toast.makeText(
-                    navContextForToast,
-                    msg,
-                    android.widget.Toast.LENGTH_SHORT,
-                ).show()
-            },
-            onEndSession = { viewModel.stopLiveSession(sendStopCommand = true) },
-        )
-        return
-    }
-
     if (startupState != AppStartupState.Ready) {
         AnimatedContent(
             targetState = startupState,
@@ -331,7 +305,6 @@ private fun NirapodParentApp(
                 if (useRail) {
                     NavigationRail(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
                     ) {
                         TopDestinations.forEach { dest ->
                             val selected = currentRoute == dest.route
@@ -344,7 +317,7 @@ private fun NirapodParentApp(
                                         contentDescription = stringResource(dest.labelRes),
                                     )
                                 },
-                                label = { Text(stringResource(dest.labelRes)) },
+                                label = { Text(stringResource(dest.labelRes), maxLines = 1) },
                             )
                         }
                     }
@@ -355,11 +328,17 @@ private fun NirapodParentApp(
                         navController = navController,
                         startDestination = ROUTE_HOME,
                         enterTransition = {
-                            fadeIn(animationSpec = tween(220)) +
-                                slideInVertically(animationSpec = tween(240)) { it / 28 }
+                            fadeIn(animationSpec = tween(200)) +
+                                slideInVertically(animationSpec = tween(220)) { it / 32 }
                         },
                         exitTransition = {
-                            fadeOut(animationSpec = tween(160))
+                            fadeOut(animationSpec = tween(140))
+                        },
+                        popEnterTransition = {
+                            fadeIn(animationSpec = tween(200))
+                        },
+                        popExitTransition = {
+                            fadeOut(animationSpec = tween(140))
                         },
                     ) {
                         composable(ROUTE_HOME) {
@@ -467,6 +446,30 @@ private fun NirapodParentApp(
                     }
                 }
             }
+        }
+
+        // Full-screen live session overlay keeps the navigation host mounted so exiting preserves tab & scroll state.
+        if (liveSession.isActive) {
+            LiveSessionScreen(
+                state = liveSession,
+                rtcPeerState = rtcPeerState,
+                hasVideoFrame = hasVideoFrame,
+                eglBase = viewModel.webRtc.eglBase,
+                onAttachRenderer = viewModel::attachVideoRenderer,
+                onDetachRenderer = viewModel::detachVideoRenderer,
+                onToggleQuality = viewModel::toggleSessionQuality,
+                onSwitchCamera = viewModel::switchCameraLens,
+                onToggleMute = viewModel::toggleMute,
+                onToggleSpeaker = viewModel::toggleSpeakerRoute,
+                onSnapshotFeedback = { msg ->
+                    android.widget.Toast.makeText(
+                        navContextForToast,
+                        msg,
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                },
+                onEndSession = { viewModel.stopLiveSession(sendStopCommand = true) },
+            )
         }
     }
 

@@ -28,7 +28,6 @@ import org.json.JSONObject
 
 sealed interface ChildStartupState {
     data object Loading : ChildStartupState
-    data object DeviceOwnerRequired : ChildStartupState
     data object Unpaired : ChildStartupState
     data object Paired : ChildStartupState
 }
@@ -70,11 +69,10 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
     val startupState: StateFlow<ChildStartupState> = combine(
         _pairingStateRaw,
         _deviceOwnerActive,
-    ) { state, isOwner ->
+    ) { state, _ ->
         when {
             state == null -> ChildStartupState.Loading
             state.isPaired -> ChildStartupState.Paired
-            !isOwner -> ChildStartupState.DeviceOwnerRequired
             else -> ChildStartupState.Unpaired
         }
     }.stateIn(
@@ -126,6 +124,10 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
         _feedback.value = ChildUiFeedback()
     }
 
+    fun reportError(message: String) {
+        _feedback.value = ChildUiFeedback(message = message, isError = true)
+    }
+
     fun normalizeHttpsUrl(raw: String): String? {
         val t = raw.trim().trimEnd('/')
         if (t.isEmpty()) return null
@@ -167,13 +169,6 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
         val label = deviceName.trim().ifBlank { Build.MODEL ?: "Child Phone" }
         val isOwner = DeviceOwnerManager.isDeviceOwner(app)
         _deviceOwnerActive.value = isOwner
-        if (!isOwner) {
-            _feedback.value = ChildUiFeedback(
-                message = "Device Owner mode is required before pairing this child phone.",
-                isError = true,
-            )
-            return
-        }
 
         viewModelScope.launch {
             _feedback.value = ChildUiFeedback(isBusy = true)
@@ -189,7 +184,9 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 if (resp.isSuccessful && resp.body() != null) {
                     val body = resp.body()!!
-                    DeviceOwnerManager.applyStrictPolicies(app)
+                    if (isOwner) {
+                        DeviceOwnerManager.applyStrictPolicies(app)
+                    }
                     app.prefs.savePairing(
                         vpsUrl = normalized,
                         deviceId = body.deviceId,

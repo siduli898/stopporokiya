@@ -87,6 +87,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -106,6 +107,7 @@ data class PermissionChecklistState(
     val micGranted: Boolean = false,
     val notificationListenerEnabled: Boolean = false,
     val deviceAdminActive: Boolean = false,
+    val deviceOwnerActive: Boolean = false,
     val batteryExempt: Boolean = false,
     val autoRevokeDisabled: Boolean = true,
     val screenShareAuthorized: Boolean = false,
@@ -138,8 +140,10 @@ private fun ChildCard(
 @Composable
 fun PairingScreen(
     feedback: ChildUiFeedback,
+    isDeviceOwnerActive: Boolean = false,
     onSubmitCode: (code: String, deviceName: String) -> Unit,
     onOpenQrScanner: (deviceName: String) -> Unit,
+    onOpenOwnerGuide: () -> Unit = {},
 ) {
     val haptics = rememberChildHaptics()
     var code by remember { mutableStateOf("") }
@@ -166,7 +170,7 @@ fun PairingScreen(
             Spacer(Modifier.height(14.dp))
             Surface(
                 shape = RoundedCornerShape(22.dp),
-                color = Color.White,
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 shadowElevation = 4.dp,
                 modifier = Modifier.size(76.dp),
@@ -260,9 +264,68 @@ fun PairingScreen(
                 ) {
                     Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Scan QR from Parent App")
+                    Text("Scan QR from Parent App", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
+
+            Surface(
+                onClick = {
+                    haptics.tap()
+                    onOpenOwnerGuide()
+                },
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("child_open_owner_guide_card"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (isDeviceOwnerActive) Icons.Outlined.VerifiedUser else Icons.Outlined.AdminPanelSettings,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isDeviceOwnerActive) "Device Owner Active" else "Optional: Device Owner Mode",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = if (isDeviceOwnerActive) {
+                                "Maximum tamper protection enabled on this phone."
+                            } else {
+                                "Standard Device Admin works right away. Tap for strict upgrade steps."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        text = if (isDeviceOwnerActive) "View" else "Guide",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                    )
+                }
+            }
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -314,7 +377,8 @@ fun MinimalHomeScreen(
             modifier = Modifier
                 .widthIn(max = 460.dp)
                 .fillMaxSize()
-                .padding(24.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -337,7 +401,7 @@ fun MinimalHomeScreen(
                 }
                 Surface(
                     shape = CircleShape,
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
                     border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
                     shadowElevation = 4.dp,
                     modifier = Modifier.size(108.dp),
@@ -429,8 +493,9 @@ fun MinimalHomeScreen(
             ) {
                 Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Parent Settings (PIN Locked)")
+                Text("Parent Settings (PIN Locked)", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            Spacer(Modifier.height(12.dp))
         }
     }
 }
@@ -453,9 +518,24 @@ private fun SummaryLine(label: String, value: String) {
             .fillMaxWidth()
             .padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -542,7 +622,7 @@ fun PinGateScreen(
                         useUnlockCode = false
                     },
                     shape = SegmentedButtonDefaults.itemShape(0, 2),
-                ) { Text("Parent PIN") }
+                ) { Text("Parent PIN", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 SegmentedButton(
                     selected = useUnlockCode,
                     onClick = {
@@ -550,7 +630,7 @@ fun PinGateScreen(
                         useUnlockCode = true
                     },
                     shape = SegmentedButtonDefaults.itemShape(1, 2),
-                ) { Text("Unlock Code") }
+                ) { Text("Unlock Code", maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
 
             AnimatedContent(
@@ -662,7 +742,7 @@ fun PinGateScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(50.dp)
-                                .testTag("child_verify_pin_button"),
+                                .testTag("child_verify_unlock_button"),
                             shape = MaterialTheme.shapes.medium,
                         ) {
                             if (feedback.isBusy) {
@@ -673,11 +753,12 @@ fun PinGateScreen(
                                 )
                                 Spacer(Modifier.width(8.dp))
                             }
-                            Text("Unlock Settings")
+                            Text("Unlock Settings", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
             }
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -698,6 +779,7 @@ fun ProtectedSettingsScreen(
     onTestHealth: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onDismissUpdateDialog: () -> Unit,
+    onOpenOwnerGuide: () -> Unit = {},
     onUnpair: () -> Unit,
     onLockBack: () -> Unit,
 ) {
@@ -711,7 +793,8 @@ fun ProtectedSettingsScreen(
             .fillMaxSize()
             .ambientChildBackdrop()
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .imePadding(),
         contentAlignment = Alignment.TopCenter,
     ) {
         Column(
@@ -719,10 +802,13 @@ fun ProtectedSettingsScreen(
                 .widthIn(max = 520.dp)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(20.dp),
+                .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 IconButton(
                     onClick = {
                         haptics.tick()
@@ -738,8 +824,28 @@ fun ProtectedSettingsScreen(
                     text = "Protected Settings",
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
             }
+
+            ChecklistRow(
+                icon = if (perms.deviceOwnerActive) Icons.Outlined.VerifiedUser else Icons.Outlined.AdminPanelSettings,
+                title = if (perms.deviceOwnerActive) "Protection Mode: Device Owner" else "Protection Mode: Standard",
+                subtitle = if (perms.deviceOwnerActive) {
+                    "Maximum tamper protection active on this child phone."
+                } else {
+                    "Device Admin default active. Tap to view optional Device Owner upgrade."
+                },
+                granted = perms.deviceOwnerActive,
+                actionLabel = "Upgrade",
+                testTag = "child_protection_mode_row",
+                onClick = {
+                    haptics.tap()
+                    onOpenOwnerGuide()
+                },
+            )
 
             ChecklistRow(
                 icon = Icons.Rounded.LocationOn,
@@ -966,7 +1072,7 @@ fun ProtectedSettingsScreen(
                         onLockBack()
                     },
                 ) {
-                    Text("Lock & Exit")
+                    Text("Lock & Exit", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 TextButton(
                     onClick = {
@@ -974,9 +1080,10 @@ fun ProtectedSettingsScreen(
                         showUnpairDialog = true
                     },
                 ) {
-                    Text("Unpair Device", color = MaterialTheme.colorScheme.error)
+                    Text("Unpair Device", color = MaterialTheme.colorScheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
+            Spacer(Modifier.height(20.dp))
         }
     }
 
@@ -1111,6 +1218,8 @@ private fun ChecklistRow(
                     text = actionLabel,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

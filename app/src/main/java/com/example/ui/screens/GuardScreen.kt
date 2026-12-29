@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -64,6 +65,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -142,6 +144,7 @@ fun GuardScreen(
             modifier = Modifier
                 .widthIn(max = 620.dp)
                 .fillMaxSize()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -175,7 +178,7 @@ fun GuardScreen(
                 ) {
                     Surface(
                         shape = androidx.compose.foundation.shape.CircleShape,
-                        color = androidx.compose.ui.graphics.Color.White,
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
                         shadowElevation = 3.dp,
                         modifier = Modifier.size(104.dp),
                     ) {
@@ -257,7 +260,7 @@ fun GuardScreen(
                         color = if (device.deviceOwnerActive) {
                             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
                         } else {
-                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+                            MaterialTheme.colorScheme.secondaryContainer
                         },
                     ) {
                         Row(
@@ -266,12 +269,12 @@ fun GuardScreen(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Icon(
-                                imageVector = if (device.deviceOwnerActive) Icons.Rounded.VerifiedUser else Icons.Rounded.WarningAmber,
+                                imageVector = Icons.Rounded.VerifiedUser,
                                 contentDescription = null,
                                 tint = if (device.deviceOwnerActive) {
                                     MaterialTheme.colorScheme.onPrimaryContainer
                                 } else {
-                                    MaterialTheme.colorScheme.onErrorContainer
+                                    MaterialTheme.colorScheme.onSecondaryContainer
                                 },
                                 modifier = Modifier.size(14.dp),
                             )
@@ -279,13 +282,15 @@ fun GuardScreen(
                                 text = if (device.deviceOwnerActive) {
                                     "Device Owner Active"
                                 } else {
-                                    "Device Owner Not Enrolled"
+                                    "Standard Mode (Device Admin)"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 color = if (device.deviceOwnerActive) {
                                     MaterialTheme.colorScheme.onPrimaryContainer
                                 } else {
-                                    MaterialTheme.colorScheme.onErrorContainer
+                                    MaterialTheme.colorScheme.onSecondaryContainer
                                 },
                             )
                         }
@@ -540,18 +545,21 @@ fun GuardScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = guardState.unlockCode.code,
                                         style = MaterialTheme.typography.headlineMedium.merge(TabularNumericStyle).copy(
                                             letterSpacing = 3.sp,
                                         ),
                                         color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
                                         text = "Valid ${Formatters.formatDurationMmSs(guardState.unlockRemainingSec)}",
                                         style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle),
                                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                                        maxLines = 1,
                                     )
                                 }
                                 IconButton(
@@ -607,6 +615,8 @@ fun GuardScreen(
                             text = "Live Child Notifications",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
                         IconButton(

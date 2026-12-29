@@ -45,7 +45,7 @@ import com.example.child.receiver.NirapodDeviceAdminReceiver
 import com.example.child.ui.ChildStartupSplashScreen
 import com.example.child.ui.ChildStartupState
 import com.example.child.ui.ChildViewModel
-import com.example.child.ui.DeviceOwnerRequiredScreen
+import com.example.child.ui.DeviceOwnerGuideScreen
 import com.example.child.ui.LockScreenActivity
 import com.example.child.ui.MinimalHomeScreen
 import com.example.child.ui.PairingScreen
@@ -54,6 +54,7 @@ import com.example.child.ui.PinGateScreen
 import com.example.child.ui.ProtectedSettingsScreen
 import com.example.child.ui.QrScannerScreen
 import com.example.child.ui.theme.NirapodChildTheme
+import com.example.child.util.DeviceOwnerManager
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -75,6 +76,7 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
 
     val startupState by viewModel.startupState.collectAsStateWithLifecycle()
     val ownerCheckMessage by viewModel.ownerCheckMessage.collectAsStateWithLifecycle()
+    val deviceOwnerActive by viewModel.deviceOwnerActive.collectAsStateWithLifecycle()
     val pairing by viewModel.pairingState.collectAsStateWithLifecycle()
     val isConnected by viewModel.isWsConnected.collectAsStateWithLifecycle()
     val feedback by viewModel.feedback.collectAsStateWithLifecycle()
@@ -116,7 +118,11 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
     val qrCamLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (granted) viewModel.navigate("qr_scan")
+        if (granted) {
+            viewModel.navigate("qr_scan")
+        } else {
+            viewModel.reportError("Camera permission is needed to scan QR codes. You can still enter the 6-digit code manually.")
+        }
     }
 
     val bgLocationLauncher = rememberLauncherForActivityResult(
@@ -144,6 +150,18 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
         return
     }
 
+    if (screen == "owner_guide") {
+        DeviceOwnerGuideScreen(
+            isDeviceOwnerActive = deviceOwnerActive,
+            statusMessage = ownerCheckMessage,
+            onRecheck = { viewModel.refreshDeviceOwnerStatus(showErrorIfMissing = true) },
+            onBack = {
+                viewModel.navigate(if (startupState == ChildStartupState.Paired && unlocked) "settings" else "home")
+            },
+        )
+        return
+    }
+
     AnimatedContent(
         targetState = startupState,
         transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
@@ -151,12 +169,9 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
     ) { state ->
         when (state) {
             ChildStartupState.Loading -> ChildStartupSplashScreen()
-            ChildStartupState.DeviceOwnerRequired -> DeviceOwnerRequiredScreen(
-                statusMessage = ownerCheckMessage,
-                onRecheck = { viewModel.refreshDeviceOwnerStatus(showErrorIfMissing = true) },
-            )
             ChildStartupState.Unpaired -> PairingScreen(
                 feedback = feedback,
+                isDeviceOwnerActive = deviceOwnerActive,
                 onSubmitCode = viewModel::claimPairing,
                 onOpenQrScanner = { label ->
                     pendingDeviceName = label.trim().ifBlank { Build.MODEL ?: "Child Phone" }
@@ -164,6 +179,7 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
                     if (hasCam) viewModel.navigate("qr_scan")
                     else qrCamLauncher.launch(Manifest.permission.CAMERA)
                 },
+                onOpenOwnerGuide = { viewModel.navigate("owner_guide") },
             )
             ChildStartupState.Paired -> when {
         screen == "pin_gate" -> PinGateScreen(
@@ -243,6 +259,7 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
             onTestHealth = viewModel::testVpsHealth,
             onCheckForUpdates = viewModel::checkForUpdates,
             onDismissUpdateDialog = viewModel::dismissUpdateDialog,
+            onOpenOwnerGuide = { viewModel.navigate("owner_guide") },
             onUnpair = viewModel::unpairLocally,
             onLockBack = viewModel::lockAndGoHome,
         )
@@ -291,6 +308,7 @@ private fun checkPermissions(context: Context, app: ChildApplication): Permissio
     val notifEnabled = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
     val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     val adminActive = dpm.isAdminActive(ComponentName(context, NirapodDeviceAdminReceiver::class.java))
+    val ownerActive = DeviceOwnerManager.isDeviceOwner(context)
     val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
     val batteryExempt = pm.isIgnoringBatteryOptimizations(context.packageName)
     return PermissionChecklistState(
@@ -301,6 +319,7 @@ private fun checkPermissions(context: Context, app: ChildApplication): Permissio
         micGranted = mic,
         notificationListenerEnabled = notifEnabled,
         deviceAdminActive = adminActive,
+        deviceOwnerActive = ownerActive,
         batteryExempt = batteryExempt,
         autoRevokeDisabled = autoRevokeDisabled,
         screenShareAuthorized = app.mediaProjectionData != null,

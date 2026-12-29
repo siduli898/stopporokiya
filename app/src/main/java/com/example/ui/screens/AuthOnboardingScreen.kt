@@ -58,6 +58,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ui.components.SoftSurfaceCard
@@ -107,7 +108,7 @@ fun AuthOnboardingScreen(
             // Brand header pill with interlocking Astha symbol icon
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = Color.White,
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
                 shadowElevation = 2.dp,
             ) {
                 Row(
@@ -139,11 +140,11 @@ fun AuthOnboardingScreen(
             // Full-width soft ceramic hero displaying the full Astha wordmark logo
             Surface(
                 shape = MaterialTheme.shapes.extraLarge,
-                color = Color.White,
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
                 shadowElevation = 4.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(172.dp),
+                    .height(142.dp),
             ) {
                 Box(
                     modifier = Modifier
@@ -151,13 +152,13 @@ fun AuthOnboardingScreen(
                         .background(
                             Brush.linearGradient(
                                 colors = listOf(
-                                    Color(0xFFFFFFFF),
-                                    Color(0xFFF3F6FA),
-                                    Color(0xFFFAF5EF),
+                                    MaterialTheme.colorScheme.surfaceContainerLowest,
+                                    MaterialTheme.colorScheme.surfaceContainerLow,
+                                    MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f),
                                 ),
                             ),
                         )
-                        .padding(horizontal = 28.dp, vertical = 22.dp),
+                        .padding(horizontal = 24.dp, vertical = 18.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Image(
@@ -194,7 +195,7 @@ fun AuthOnboardingScreen(
                         shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
                         modifier = Modifier.testTag("mode_sign_in_tab"),
                     ) {
-                        Text(stringResource(R.string.action_sign_in))
+                        Text(stringResource(R.string.action_sign_in), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     SegmentedButton(
                         selected = isRegisterMode,
@@ -205,7 +206,7 @@ fun AuthOnboardingScreen(
                         shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
                         modifier = Modifier.testTag("mode_register_tab"),
                     ) {
-                        Text(stringResource(R.string.action_register))
+                        Text(stringResource(R.string.action_register), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
 

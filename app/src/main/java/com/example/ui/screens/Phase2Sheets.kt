@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccessTime
 import androidx.compose.material.icons.outlined.BatteryAlert
@@ -107,6 +110,7 @@ fun SafetyAlertsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -159,7 +163,7 @@ fun SafetyAlertsSheet(
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text("Read all")
+                        Text("Read all", maxLines = 1)
                     }
                 }
             }
@@ -439,6 +443,9 @@ fun LockDeviceSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -544,7 +551,7 @@ fun LockDeviceSheet(
                         )
                         Spacer(Modifier.width(8.dp))
                     }
-                    Text("Lock Phone Now")
+                    Text("Lock Now", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -630,7 +637,7 @@ fun DailyAppUsageCard(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    text = "Usage Access isn't enabled on the child phone yet. Grant it in Android Settings → Usage access (or via Device Owner setup).",
+                    text = "Usage Access isn't enabled on the child phone yet. Grant it in Android Settings → Usage access (works in standard Device Admin mode too).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onTertiaryContainer,
                     modifier = Modifier.padding(12.dp),

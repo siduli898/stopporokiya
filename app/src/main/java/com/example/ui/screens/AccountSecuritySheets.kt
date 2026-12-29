@@ -95,7 +95,7 @@ fun VerifyEmailScreen(
         ) {
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = Color.White,
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
                 shadowElevation = 3.dp,
                 modifier = Modifier.size(72.dp),
             ) {
@@ -275,7 +275,10 @@ fun ForgotPasswordDialog(
             Text(if (state.step == 1) "Reset Password" else "Enter Reset Code")
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 if (state.step == 1) {
                     Text(
                         text = "Enter the email linked to your Astha Nest account to receive a 6-digit reset code.",
@@ -425,7 +428,10 @@ fun ChangePasswordDialog(
         onDismissRequest = onDismiss,
         title = { Text("Change Password") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
                     text = "Changing your password signs out all other devices immediately.",
                     style = MaterialTheme.typography.bodySmall,
@@ -493,7 +499,10 @@ fun DeleteAccountDialog(
         onDismissRequest = onDismiss,
         title = { Text("Delete Astha Nest Account?") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
                     text = "This permanently removes your account, paired Astha Bird devices, safe zones, and history. Enter your password to confirm.",
                     style = MaterialTheme.typography.bodySmall,

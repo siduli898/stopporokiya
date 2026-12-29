@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -58,6 +59,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
@@ -239,6 +241,8 @@ fun LiveSessionScreen(
                     text = state.mode.title,
                     style = MaterialTheme.typography.titleMedium,
                     color = if (isVideoMode) Color.White else MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -254,10 +258,13 @@ fun LiveSessionScreen(
                         text = "${Formatters.formatDurationMmSs(state.elapsedSeconds)} • Auto-stop ${Formatters.formatDurationMmSs(remainingSec)}",
                         style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle),
                         color = if (isVideoMode) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
             if (isVideoMode) {
+                Spacer(Modifier.width(8.dp))
                 Surface(
                     onClick = {
                         haptics.tick()
@@ -265,10 +272,12 @@ fun LiveSessionScreen(
                     },
                     shape = RoundedCornerShape(50),
                     color = Color.Black.copy(alpha = 0.5f),
-                    modifier = Modifier.testTag("live_quality_toggle"),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("live_quality_toggle"),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
@@ -279,9 +288,10 @@ fun LiveSessionScreen(
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = "${state.quality.label} • ${state.quality.detail.substringBefore(" •")}",
+                            text = state.quality.detail.substringBefore(" •"),
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White,
+                            maxLines = 1,
                         )
                     }
                 }

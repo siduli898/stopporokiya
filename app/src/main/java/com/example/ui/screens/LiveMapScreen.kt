@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,18 +12,26 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddLocationAlt
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -59,6 +68,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
@@ -76,6 +86,7 @@ import com.example.ui.theme.TabularNumericStyle
 import com.example.ui.theme.ambientSageBackdrop
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.GeoPoint
+import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polygon
@@ -192,6 +203,8 @@ fun LiveMapScreen(
                         text = if (devices.size > 1) "Live Map" else "${device.name} • Live Map",
                         style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = if (device.locationUpdatedAt > 0L) {
@@ -201,9 +214,12 @@ fun LiveMapScreen(
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (devices.size > 1) {
+                    Spacer(Modifier.width(8.dp))
                     DeviceSwitcherPill(
                         device = device,
                         totalCount = devices.size,
@@ -212,8 +228,11 @@ fun LiveMapScreen(
                 }
             }
 
-            // Trail range & Safe Zones chips
+            // Trail range & Safe Zones chips (horizontally scrollable for narrow phones)
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -223,7 +242,7 @@ fun LiveMapScreen(
                         haptics.tick()
                         onHistoryRangeChange("today")
                     },
-                    label = { Text("Today") },
+                    label = { Text("Today", maxLines = 1) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -236,14 +255,13 @@ fun LiveMapScreen(
                         haptics.tick()
                         onHistoryRangeChange("24h")
                     },
-                    label = { Text("Last 24h") },
+                    label = { Text("Last 24h", maxLines = 1) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     ),
                     modifier = Modifier.testTag("map_range_24h"),
                 )
-                Spacer(Modifier.weight(1f))
                 FilterChip(
                     selected = safeZones.any { it.isActive },
                     onClick = {
@@ -259,7 +277,7 @@ fun LiveMapScreen(
                     },
                     label = {
                         val activeCount = safeZones.count { it.isActive }
-                        Text(if (activeCount > 0) "Zones ($activeCount)" else "Safe Zones")
+                        Text(if (activeCount > 0) "Zones ($activeCount)" else "Safe Zones", maxLines = 1)
                     },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
@@ -277,7 +295,8 @@ fun LiveMapScreen(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
+                    .weight(1f)
+                    .heightIn(min = 210.dp),
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (!hasFix) {
@@ -308,15 +327,18 @@ fun LiveMapScreen(
                             )
                         }
                     } else {
-                        val mapView = remember {
+                        val mapView = remember(context) {
                             MapView(context).apply {
                                 setTileSource(TileSourceFactory.MAPNIK)
                                 setMultiTouchControls(true)
+                                zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
+                                minZoomLevel = 4.0
+                                maxZoomLevel = 20.0
                                 controller.setZoom(15.5)
                             }
                         }
 
-                        DisposableEffect(Unit) {
+                        DisposableEffect(mapView) {
                             mapView.onResume()
                             onDispose {
                                 mapView.onPause()
@@ -324,66 +346,160 @@ fun LiveMapScreen(
                             }
                         }
 
-                        var lastCenteredKey by remember { mutableStateOf<String?>(null) }
+                        var lastCenteredDeviceId by remember { mutableStateOf<String?>(null) }
+                        var lastOverlaySignature by remember { mutableStateOf<Int?>(null) }
+                        val activeZones = remember(safeZones) { safeZones.filter { it.isActive } }
+                        val overlaySignature = remember(
+                            device.id,
+                            lat,
+                            lng,
+                            device.accuracyMeters,
+                            device.addressLabel,
+                            locationHistory,
+                            activeZones,
+                        ) {
+                            var h = device.id.hashCode()
+                            h = 31 * h + lat.hashCode()
+                            h = 31 * h + lng.hashCode()
+                            h = 31 * h + (device.accuracyMeters?.roundToInt() ?: 0)
+                            h = 31 * h + (device.addressLabel?.hashCode() ?: 0)
+                            h = 31 * h + locationHistory.size
+                            h = 31 * h + (locationHistory.lastOrNull()?.recordedAt?.hashCode() ?: 0)
+                            h = 31 * h + activeZones.hashCode()
+                            h
+                        }
 
                         AndroidView(
                             factory = { mapView },
                             update = { map ->
-                                map.overlays.clear()
                                 val currentPoint = GeoPoint(lat!!, lng!!)
+                                if (lastOverlaySignature != overlaySignature) {
+                                    lastOverlaySignature = overlaySignature
+                                    map.overlays.clear()
 
-                                // Draw active Safe Zones behind track/pin
-                                safeZones.filter { it.isActive }.forEach { zone ->
-                                    val isOutside = zone.lastState == "outside"
-                                    val zoneCircle = Polygon(map).apply {
-                                        points = Polygon.pointsAsCircle(
-                                            GeoPoint(zone.latitude, zone.longitude),
-                                            zone.radiusMeters.toDouble(),
-                                        )
-                                        fillPaint.color = if (isOutside) alertZoneFillArgb else safeZoneFillArgb
-                                        outlinePaint.color = if (isOutside) alertZoneStrokeArgb else safeZoneStrokeArgb
-                                        outlinePaint.strokeWidth = 3f
-                                        title = zone.name
+                                    // Draw active Safe Zones behind track/pin
+                                    activeZones.forEach { zone ->
+                                        val isOutside = zone.lastState == "outside"
+                                        val zoneCircle = Polygon(map).apply {
+                                            points = Polygon.pointsAsCircle(
+                                                GeoPoint(zone.latitude, zone.longitude),
+                                                zone.radiusMeters.toDouble(),
+                                            )
+                                            fillPaint.color = if (isOutside) alertZoneFillArgb else safeZoneFillArgb
+                                            outlinePaint.color = if (isOutside) alertZoneStrokeArgb else safeZoneStrokeArgb
+                                            outlinePaint.strokeWidth = 3f
+                                            title = zone.name
+                                        }
+                                        map.overlays.add(zoneCircle)
                                     }
-                                    map.overlays.add(zoneCircle)
-                                }
 
-                                if (locationHistory.size >= 2) {
-                                    val line = Polyline(map).apply {
-                                        setPoints(locationHistory.map { GeoPoint(it.latitude, it.longitude) })
-                                        outlinePaint.color = primaryArgb
-                                        outlinePaint.strokeWidth = 7f
+                                    if (locationHistory.size >= 2) {
+                                        val line = Polyline(map).apply {
+                                            setPoints(locationHistory.map { GeoPoint(it.latitude, it.longitude) })
+                                            outlinePaint.color = primaryArgb
+                                            outlinePaint.strokeWidth = 7f
+                                        }
+                                        map.overlays.add(line)
                                     }
-                                    map.overlays.add(line)
+
+                                    val radiusMeters = (device.accuracyMeters ?: 25f).toDouble().coerceAtLeast(10.0)
+                                    val accuracyCircle = Polygon(map).apply {
+                                        points = Polygon.pointsAsCircle(currentPoint, radiusMeters)
+                                        fillPaint.color = accuracyFillArgb
+                                        outlinePaint.color = accuracyStrokeArgb
+                                        outlinePaint.strokeWidth = 2f
+                                    }
+                                    map.overlays.add(accuracyCircle)
+
+                                    val marker = Marker(map).apply {
+                                        position = currentPoint
+                                        title = device.name
+                                        snippet = device.addressLabel ?: "${Formatters.formatCoordinate(lat)}, ${Formatters.formatCoordinate(lng)}"
+                                        setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                                    }
+                                    map.overlays.add(marker)
+                                    map.invalidate()
                                 }
 
-                                val radiusMeters = (device.accuracyMeters ?: 25f).toDouble().coerceAtLeast(10.0)
-                                val accuracyCircle = Polygon(map).apply {
-                                    points = Polygon.pointsAsCircle(currentPoint, radiusMeters)
-                                    fillPaint.color = accuracyFillArgb
-                                    outlinePaint.color = accuracyStrokeArgb
-                                    outlinePaint.strokeWidth = 2f
-                                }
-                                map.overlays.add(accuracyCircle)
-
-                                val marker = Marker(map).apply {
-                                    position = currentPoint
-                                    title = device.name
-                                    snippet = device.addressLabel ?: "${Formatters.formatCoordinate(lat)}, ${Formatters.formatCoordinate(lng)}"
-                                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                                }
-                                map.overlays.add(marker)
-                                val centerKey = "${device.id}:${Formatters.formatCoordinate(lat)}:${Formatters.formatCoordinate(lng)}"
-                                if (lastCenteredKey != centerKey) {
-                                    lastCenteredKey = centerKey
+                                // Auto-center only on first load or when switching devices so panning never snaps back.
+                                if (lastCenteredDeviceId != device.id) {
+                                    lastCenteredDeviceId = device.id
                                     map.controller.setCenter(currentPoint)
                                 }
-                                map.invalidate()
                             },
                             modifier = Modifier
                                 .fillMaxSize()
                                 .clip(MaterialTheme.shapes.large),
                         )
+
+                        // Floating Porcelain Glass Map Controls (Zoom In, Zoom Out, Recenter)
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.94f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                shadowElevation = 3.dp,
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        haptics.tick()
+                                        mapView.controller.zoomIn()
+                                    },
+                                    modifier = Modifier.testTag("map_zoom_in_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Add,
+                                        contentDescription = "Zoom in",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.94f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                shadowElevation = 3.dp,
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        haptics.tick()
+                                        mapView.controller.zoomOut()
+                                    },
+                                    modifier = Modifier.testTag("map_zoom_out_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Remove,
+                                        contentDescription = "Zoom out",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.96f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                                shadowElevation = 3.dp,
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        haptics.tap()
+                                        mapView.controller.animateTo(GeoPoint(lat!!, lng!!))
+                                    },
+                                    modifier = Modifier.testTag("map_recenter_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.MyLocation,
+                                        contentDescription = "Center on child location",
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -395,11 +511,15 @@ fun LiveMapScreen(
                         text = device.addressLabel ?: "Coordinates",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = "${Formatters.formatCoordinate(lat!!)}, ${Formatters.formatCoordinate(lng!!)} • ±${(device.accuracyMeters ?: 0f).toInt()}m",
                         style = MaterialTheme.typography.bodySmall.merge(TabularNumericStyle),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(6.dp))
                 }
@@ -409,6 +529,8 @@ fun LiveMapScreen(
                         text = locationPingStatus,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(8.dp))
                 }
@@ -430,7 +552,11 @@ fun LiveMapScreen(
                     ) {
                         Icon(Icons.Outlined.MyLocation, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.action_ping_now))
+                        Text(
+                            text = stringResource(R.string.action_ping_now),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     OutlinedButton(
                         onClick = {
@@ -453,11 +579,15 @@ fun LiveMapScreen(
                     ) {
                         Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.action_open_maps))
+                        Text(
+                            text = stringResource(R.string.action_open_maps),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
                 Text(
                     text = "Child GPS Interval (Battery Saver)",
                     style = MaterialTheme.typography.labelMedium,
@@ -478,7 +608,7 @@ fun LiveMapScreen(
                             ),
                             modifier = Modifier.testTag("interval_${preset.name.lowercase()}"),
                         ) {
-                            Text(preset.label)
+                            Text(preset.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -495,19 +625,23 @@ fun LiveMapScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = stringResource(R.string.safe_zones_title),
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = "Get alerted if ${device.name} leaves or enters a zone.",
@@ -523,11 +657,13 @@ fun LiveMapScreen(
                                 showAddZoneDialog = true
                             }
                         },
-                        modifier = Modifier.testTag("add_safe_zone_button"),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("add_safe_zone_button"),
                     ) {
                         Icon(Icons.Outlined.AddLocationAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Add")
+                        Text("Add", maxLines = 1)
                     }
                 }
 
@@ -548,7 +684,9 @@ fun LiveMapScreen(
                 } else {
                     LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp),
                     ) {
                         items(safeZones, key = { it.id }) { zone ->
                             Surface(
@@ -567,6 +705,8 @@ fun LiveMapScreen(
                                             text = zone.name,
                                             style = MaterialTheme.typography.titleSmall,
                                             color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                         val statusLabel = when (zone.lastState) {
                                             "inside" -> "Inside"
@@ -620,7 +760,10 @@ fun LiveMapScreen(
             onDismissRequest = { showAddZoneDialog = false },
             title = { Text(stringResource(R.string.action_add_safe_zone)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Text(
                         text = "Centered on ${device.name}'s latest pin.",
                         style = MaterialTheme.typography.bodySmall,
