@@ -173,6 +173,50 @@ export function openDatabase(dbPath = config.databasePath) {
 
     CREATE INDEX IF NOT EXISTS idx_safe_zones_device
       ON safe_zones(device_id);
+
+    CREATE TABLE IF NOT EXISTS safety_alerts (
+      id TEXT PRIMARY KEY,
+      parent_id TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      device_name TEXT NOT NULL,
+      type TEXT NOT NULL,
+      severity TEXT NOT NULL,
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      is_read INTEGER NOT NULL DEFAULT 0,
+      occurred_at_ms INTEGER NOT NULL,
+      FOREIGN KEY (parent_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_safety_alerts_parent_time
+      ON safety_alerts(parent_id, occurred_at_ms DESC);
+
+    CREATE TABLE IF NOT EXISTS push_tokens (
+      token TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      session_id TEXT,
+      platform TEXT NOT NULL DEFAULT 'android',
+      updated_at_ms INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_push_tokens_user
+      ON push_tokens(user_id);
+
+    CREATE TABLE IF NOT EXISTS device_usage_reports (
+      id TEXT PRIMARY KEY,
+      device_id TEXT NOT NULL,
+      report_date TEXT NOT NULL,
+      total_screen_time_ms INTEGER NOT NULL DEFAULT 0,
+      entries_json TEXT NOT NULL DEFAULT '[]',
+      updated_at_ms INTEGER NOT NULL,
+      UNIQUE(device_id, report_date),
+      FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_usage_reports_device_date
+      ON device_usage_reports(device_id, report_date DESC);
   `);
 
   // Idempotent schema migrations for existing VPS databases (zero data loss)
@@ -189,6 +233,13 @@ export function openDatabase(dbPath = config.databasePath) {
   addColumnIfMissing(db, 'refresh_tokens', "device_label TEXT NOT NULL DEFAULT 'Astha Nest Device'");
   addColumnIfMissing(db, 'refresh_tokens', 'user_agent TEXT');
   addColumnIfMissing(db, 'refresh_tokens', 'last_used_at_ms INTEGER NOT NULL DEFAULT 0');
+
+  addColumnIfMissing(db, 'devices', 'is_locked INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'devices', 'lock_message TEXT');
+  addColumnIfMissing(db, 'devices', 'lock_callback_number TEXT');
+  addColumnIfMissing(db, 'devices', 'locked_at_ms INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'devices', 'device_owner_active INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'devices', 'usage_access_granted INTEGER NOT NULL DEFAULT 0');
 
   // Backfill canonical_email and trial_claims for legacy accounts
   const unmigrated = db.prepare('SELECT id, email, created_at_ms, canonical_email FROM users WHERE canonical_email IS NULL OR canonical_email = ""').all();
@@ -251,6 +302,20 @@ export function buildLicenseDto(userRow, nowMs = Date.now()) {
   };
 }
 
+export function buildAlertDto(row) {
+  return {
+    id: row.id,
+    deviceId: row.device_id,
+    deviceName: row.device_name,
+    type: row.type,
+    severity: row.severity,
+    title: row.title,
+    message: row.message,
+    isRead: Boolean(row.is_read),
+    occurredAtMs: row.occurred_at_ms,
+  };
+}
+
 export function buildDeviceDto(row) {
   return {
     id: row.id,
@@ -264,6 +329,12 @@ export function buildDeviceDto(row) {
     lastSeenAtMs: row.last_seen_at_ms,
     antiUninstallEnabled: Boolean(row.anti_uninstall_enabled),
     deviceAdminActive: Boolean(row.device_admin_active),
+    deviceOwnerActive: Boolean(row.device_owner_active),
+    usageAccessGranted: Boolean(row.usage_access_granted),
+    isLocked: Boolean(row.is_locked),
+    lockMessage: row.lock_message || null,
+    lockCallbackNumber: row.lock_callback_number || null,
+    lockedAtMs: row.locked_at_ms || 0,
     pinConfigured: Boolean(row.pin_hash),
     pinUpdatedAtMs: row.pin_updated_at_ms,
     latitude: row.latitude ?? null,

@@ -17,18 +17,23 @@ import com.example.data.model.AuthSession
 import com.example.data.model.ChildDevice
 import com.example.data.model.ChildNotification
 import com.example.data.model.ConnectionState
+import com.example.data.model.DailyUsageReport
 import com.example.data.model.EmergencyUnlockCode
 import com.example.data.model.LicenseInfo
 import com.example.data.model.LicenseStatus
 import com.example.data.model.LocationIntervalPreset
 import com.example.data.model.LocationPoint
 import com.example.data.model.PairingCode
+import com.example.data.model.ProvisioningInfo
+import com.example.data.model.PushDeliveryStatus
 import com.example.data.model.SafeZone
+import com.example.data.model.SafetyAlert
 import com.example.data.model.StreamMode
 import com.example.data.model.UiResult
 import com.example.data.model.VideoQualityPreset
 import com.example.data.remote.SignalEvent
 import com.example.data.webrtc.RtcPeerState
+import com.example.notifications.AsthaFirebaseMessagingService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -293,6 +298,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _verifyEmailState = MutableStateFlow(VerifyEmailUiState())
     val verifyEmailState: StateFlow<VerifyEmailUiState> = _verifyEmailState.asStateFlow()
 
+    private val _alerts = MutableStateFlow<List<SafetyAlert>>(emptyList())
+    val alerts: StateFlow<List<SafetyAlert>> = _alerts.asStateFlow()
+
+    private val _unreadAlertCount = MutableStateFlow(0)
+    val unreadAlertCount: StateFlow<Int> = _unreadAlertCount.asStateFlow()
+
+    private val _alertsUnavailable = MutableStateFlow(false)
+    val alertsUnavailable: StateFlow<Boolean> = _alertsUnavailable.asStateFlow()
+
+    private val _isLoadingAlerts = MutableStateFlow(false)
+    val isLoadingAlerts: StateFlow<Boolean> = _isLoadingAlerts.asStateFlow()
+
+    private val _pushDeliveryStatus = MutableStateFlow(PushDeliveryStatus())
+    val pushDeliveryStatus: StateFlow<PushDeliveryStatus> = _pushDeliveryStatus.asStateFlow()
+
+    private val _usageReport = MutableStateFlow<DailyUsageReport?>(null)
+    val usageReport: StateFlow<DailyUsageReport?> = _usageReport.asStateFlow()
+
+    private val _isLoadingUsage = MutableStateFlow(false)
+    val isLoadingUsage: StateFlow<Boolean> = _isLoadingUsage.asStateFlow()
+
+    private val _usageUnavailable = MutableStateFlow(false)
+    val usageUnavailable: StateFlow<Boolean> = _usageUnavailable.asStateFlow()
+
+    private val _provisioningInfo = MutableStateFlow<ProvisioningInfo?>(null)
+    val provisioningInfo: StateFlow<ProvisioningInfo?> = _provisioningInfo.asStateFlow()
+
+    private val _isLoadingProvisioning = MutableStateFlow(false)
+    val isLoadingProvisioning: StateFlow<Boolean> = _isLoadingProvisioning.asStateFlow()
+
+    private val _lockUiBusy = MutableStateFlow(false)
+    val lockUiBusy: StateFlow<Boolean> = _lockUiBusy.asStateFlow()
+
     private val _snackbar = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val snackbar: SharedFlow<String> = _snackbar.asSharedFlow()
 
@@ -309,6 +347,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         lastLatencyMs = session.lastPingMs,
                     )
                 }
+                if (session.isAuthenticated && session.emailVerified) {
+                    refreshAlerts()
+                    refreshPushStatus()
+                    AsthaFirebaseMessagingService.fetchAndSyncFcmTokenSafely(
+                        context = getApplication(),
+                        repository = repository,
+                        scope = viewModelScope,
+                    )
+                }
             }
         }
         viewModelScope.launch {
@@ -320,6 +367,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _childNotifications.value = emptyList()
                     _safeZones.value = emptyList()
                     _locationPingStatus.value = null
+                    _usageReport.value = null
                 }
             }
         }
@@ -330,6 +378,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     repository.refreshLocationHistory(id, _historyRange.value)
                     refreshNotifications(id)
                     refreshSafeZones(id)
+                    loadUsageReport(id, requestLiveRefresh = false)
                 }
             }
         }
@@ -425,6 +474,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     is SignalEvent.LocationUpdate -> {
                         if (event.deviceId == _selectedDeviceId.value) {
                             _locationPingStatus.value = "Updated just now."
+                        }
+                    }
+                    is SignalEvent.AlertReceived -> {
+                        val incoming = SafetyAlert(
+                            id = event.id,
+                            deviceId = event.deviceId,
+                            deviceName = event.deviceName,
+                            type = event.type,
+                            severity = event.severity,
+                            title = event.title,
+                            message = event.message,
+                            isRead = event.isRead,
+                            occurredAtMs = event.occurredAtMs,
+                        )
+                        if (_alerts.value.none { it.id == incoming.id }) {
+                            _alerts.value = (listOf(incoming) + _alerts.value).take(50)
+                            if (!incoming.isRead) {
+                                _unreadAlertCount.value += 1
+                            }
+                        }
+                        _snackbar.tryEmit("${incoming.title}: ${incoming.message}")
+                    }
+                    is SignalEvent.UsageUpdated -> {
+                        if (event.deviceId == _selectedDeviceId.value) {
+                            loadUsageReport(event.deviceId, requestLiveRefresh = false)
                         }
                     }
                     else -> Unit
@@ -949,6 +1023,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openPairingSheet() {
         _pairingState.value = PairingUiState(isOpen = true, isLoading = false)
         generatePairingCode()
+        loadProvisioningInfo()
     }
 
     fun closePairingSheet() {
@@ -1376,6 +1451,141 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             stopLiveSession(sendStopCommand = true)
             repository.signOut(keepServerUrl = true)
+        }
+    }
+
+    fun refreshAlerts() {
+        viewModelScope.launch {
+            _isLoadingAlerts.value = true
+            when (val res = repository.fetchAlerts(limit = 50)) {
+                is UiResult.Success -> {
+                    _alertsUnavailable.value = false
+                    _alerts.value = res.data.first
+                    _unreadAlertCount.value = res.data.second
+                }
+                is UiResult.Error -> {
+                    if (res.code == 404) {
+                        _alertsUnavailable.value = true
+                        _alerts.value = emptyList()
+                        _unreadAlertCount.value = 0
+                    }
+                }
+            }
+            _isLoadingAlerts.value = false
+        }
+    }
+
+    fun markAllAlertsRead() {
+        viewModelScope.launch {
+            when (repository.markAllAlertsRead()) {
+                is UiResult.Success -> {
+                    _alerts.value = _alerts.value.map { it.copy(isRead = true) }
+                    _unreadAlertCount.value = 0
+                }
+                is UiResult.Error -> _snackbar.tryEmit("Could not mark alerts read.")
+            }
+        }
+    }
+
+    fun markAlertRead(alertId: String) {
+        viewModelScope.launch {
+            val target = _alerts.value.firstOrNull { it.id == alertId }
+            if (target == null || target.isRead) return@launch
+            when (val res = repository.markAlertRead(alertId)) {
+                is UiResult.Success -> {
+                    _alerts.value = _alerts.value.map { if (it.id == alertId) it.copy(isRead = true) else it }
+                    _unreadAlertCount.value = res.data
+                }
+                is UiResult.Error -> Unit
+            }
+        }
+    }
+
+    fun refreshPushStatus() {
+        viewModelScope.launch {
+            when (val res = repository.fetchPushStatus()) {
+                is UiResult.Success -> _pushDeliveryStatus.value = res.data
+                is UiResult.Error -> Unit
+            }
+        }
+    }
+
+    fun syncFcmToken() {
+        AsthaFirebaseMessagingService.fetchAndSyncFcmTokenSafely(
+            context = getApplication(),
+            repository = repository,
+            scope = viewModelScope,
+        )
+        refreshPushStatus()
+    }
+
+    fun lockDevice(deviceId: String, message: String, callbackNumber: String, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            _lockUiBusy.value = true
+            when (val res = repository.lockDevice(deviceId, message, callbackNumber)) {
+                is UiResult.Success -> {
+                    _snackbar.tryEmit(
+                        if (res.data) "Lock command delivered to child phone."
+                        else "Device is offline; lock will apply when it reconnects.",
+                    )
+                    onDone()
+                }
+                is UiResult.Error -> _snackbar.tryEmit(res.message)
+            }
+            _lockUiBusy.value = false
+        }
+    }
+
+    fun unlockDevice(deviceId: String) {
+        viewModelScope.launch {
+            _lockUiBusy.value = true
+            when (val res = repository.unlockDevice(deviceId)) {
+                is UiResult.Success -> {
+                    _snackbar.tryEmit(
+                        if (res.data) "Child phone unlocked."
+                        else "Unlock saved; will sync when child phone reconnects.",
+                    )
+                }
+                is UiResult.Error -> _snackbar.tryEmit(res.message)
+            }
+            _lockUiBusy.value = false
+        }
+    }
+
+    fun loadUsageReport(deviceId: String, requestLiveRefresh: Boolean = true) {
+        viewModelScope.launch {
+            _isLoadingUsage.value = true
+            if (requestLiveRefresh) {
+                repository.requestUsageRefresh(deviceId)
+            }
+            when (val res = repository.fetchUsageReport(deviceId)) {
+                is UiResult.Success -> {
+                    _usageUnavailable.value = false
+                    _usageReport.value = res.data
+                }
+                is UiResult.Error -> {
+                    if (res.code == 404) {
+                        _usageUnavailable.value = true
+                        _usageReport.value = null
+                    }
+                }
+            }
+            _isLoadingUsage.value = false
+        }
+    }
+
+    fun loadProvisioningInfo() {
+        viewModelScope.launch {
+            _isLoadingProvisioning.value = true
+            when (val res = repository.fetchProvisioningInfo()) {
+                is UiResult.Success -> _provisioningInfo.value = res.data
+                is UiResult.Error -> {
+                    if (_provisioningInfo.value == null) {
+                        _provisioningInfo.value = ProvisioningInfo(configured = false)
+                    }
+                }
+            }
+            _isLoadingProvisioning.value = false
         }
     }
 

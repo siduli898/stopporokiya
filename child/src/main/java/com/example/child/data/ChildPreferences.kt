@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -30,6 +31,10 @@ data class ChildPairingState(
     val isPaired: Boolean = false,
     val antiUninstallEnabled: Boolean = false,
     val locationIntervalSec: Int = 120,
+    val isLocked: Boolean = false,
+    val lockMessage: String = "",
+    val lockCallbackNumber: String = "",
+    val lockedAtMs: Long = 0L,
 )
 
 private val Context.childDataStore: DataStore<Preferences> by preferencesDataStore(name = "nirapod_child_prefs")
@@ -94,6 +99,12 @@ class ChildPreferences(private val context: Context) {
         val DEVICE_TOKEN_ENC = stringPreferencesKey("device_token_enc")
         val ANTI_UNINSTALL = booleanPreferencesKey("anti_uninstall")
         val LOCATION_INTERVAL = intPreferencesKey("location_interval_sec")
+        val IS_LOCKED = booleanPreferencesKey("is_locked")
+        val LOCK_MESSAGE = stringPreferencesKey("lock_message")
+        val LOCK_CALLBACK = stringPreferencesKey("lock_callback")
+        val LOCKED_AT_MS = longPreferencesKey("locked_at_ms")
+        val SIM_HASH_BASELINE = stringPreferencesKey("sim_hash_baseline")
+        val FAILED_PIN_COUNT = intPreferencesKey("failed_pin_count")
     }
 
     val pairingState: Flow<ChildPairingState> = context.childDataStore.data.map { p ->
@@ -107,6 +118,10 @@ class ChildPreferences(private val context: Context) {
             isPaired = tokenEnc.isNotEmpty() && deviceId.isNotEmpty(),
             antiUninstallEnabled = p[Keys.ANTI_UNINSTALL] ?: false,
             locationIntervalSec = p[Keys.LOCATION_INTERVAL] ?: 120,
+            isLocked = p[Keys.IS_LOCKED] ?: false,
+            lockMessage = p[Keys.LOCK_MESSAGE].orEmpty(),
+            lockCallbackNumber = p[Keys.LOCK_CALLBACK].orEmpty(),
+            lockedAtMs = p[Keys.LOCKED_AT_MS] ?: 0L,
         )
     }
 
@@ -147,6 +162,40 @@ class ChildPreferences(private val context: Context) {
 
     suspend fun updateVpsUrl(url: String) {
         context.childDataStore.edit { p -> p[Keys.VPS_URL] = url }
+    }
+
+    suspend fun setLockState(
+        isLocked: Boolean,
+        message: String = "",
+        callbackNumber: String = "",
+        lockedAtMs: Long = 0L,
+    ) {
+        context.childDataStore.edit { p ->
+            p[Keys.IS_LOCKED] = isLocked
+            p[Keys.LOCK_MESSAGE] = message
+            p[Keys.LOCK_CALLBACK] = callbackNumber
+            p[Keys.LOCKED_AT_MS] = lockedAtMs
+        }
+    }
+
+    suspend fun getSimHashBaseline(): String =
+        context.childDataStore.data.first()[Keys.SIM_HASH_BASELINE].orEmpty()
+
+    suspend fun setSimHashBaseline(hash: String) {
+        context.childDataStore.edit { p -> p[Keys.SIM_HASH_BASELINE] = hash }
+    }
+
+    suspend fun incrementFailedPin(): Int {
+        var next = 0
+        context.childDataStore.edit { p ->
+            next = (p[Keys.FAILED_PIN_COUNT] ?: 0) + 1
+            p[Keys.FAILED_PIN_COUNT] = next
+        }
+        return next
+    }
+
+    suspend fun resetFailedPin() {
+        context.childDataStore.edit { p -> p[Keys.FAILED_PIN_COUNT] = 0 }
     }
 
     suspend fun clearPairing() {

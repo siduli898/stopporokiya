@@ -37,12 +37,25 @@ export const config = {
     .split(',')
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean),
-  smtp: {
-    host: (process.env.SMTP_HOST || '').trim(),
-    port: Number(process.env.SMTP_PORT || 587),
-    secure: (process.env.SMTP_SECURE || 'false').toLowerCase() === 'true',
-    user: (process.env.SMTP_USER || '').trim(),
-    pass: (process.env.SMTP_PASS || '').trim(),
-    from: (process.env.SMTP_FROM || process.env.SMTP_USER || 'no-reply@astha.app').trim(),
-  },
+  smtp: (() => {
+    const port = Number(process.env.SMTP_PORT || 587);
+    const secureEnv = (process.env.SMTP_SECURE || '').trim().toLowerCase();
+    const secure = secureEnv ? secureEnv === 'true' : port === 465;
+    const host = (process.env.SMTP_HOST || '').trim();
+    const user = (process.env.SMTP_USER || '').trim();
+    const rawPass = (process.env.SMTP_PASS || '').trim();
+    const pass = host.toLowerCase() === 'smtp.gmail.com' ? rawPass.replace(/\s+/g, '') : rawPass;
+    return {
+      host,
+      port,
+      secure,
+      user,
+      pass,
+      from: (process.env.SMTP_FROM || user || 'no-reply@astha.app').trim(),
+    };
+  })(),
+  fcmServiceAccountPath: (process.env.FCM_SERVICE_ACCOUNT_PATH || '').trim(),
+  birdProvisioningApkUrl: (process.env.BIRD_PROVISIONING_APK_URL || '').trim(),
+  birdProvisioningSha256Checksum: (process.env.BIRD_PROVISIONING_SHA256_CHECKSUM || '').trim(),
+  requireDeviceOwnerPairing: (process.env.REQUIRE_DEVICE_OWNER_PAIRING || 'false').toLowerCase() === 'true',
 };

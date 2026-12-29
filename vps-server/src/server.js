@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
 import {
+  buildAlertDto,
   buildDeviceDto,
   buildLicenseDto,
   buildSafeZoneDto,
@@ -29,6 +30,7 @@ import {
   verifySecret,
 } from './security.js';
 import { isSmtpConfigured, sendOtpEmail } from './mailer.js';
+import { isFcmConfigured, sendFcmPushToTokens } from './fcm.js';
 
 const db = openDatabase();
 const fastify = Fastify({ logger: true, trustProxy: true });
@@ -331,6 +333,85 @@ function haversineMeters(lat1, lng1, lat2, lng2) {
   return 2 * R * Math.asin(Math.sqrt(a));
 }
 
+const ALLOWED_ALERT_TYPES = new Set([
+  'SIM_CHANGED',
+  'SIM_REMOVED',
+  'GPS_OFF',
+  'AIRPLANE_ON',
+  'WRONG_PIN',
+  'ADMIN_DISABLED',
+  'BATTERY_LOW',
+  'SAFE_ZONE_EXIT',
+  'SAFE_ZONE_ENTER',
+  'LOCK_CHANGED',
+]);
+
+const ALLOWED_ALERT_SEVERITIES = new Set(['CRITICAL', 'WARNING', 'INFO']);
+
+function createAndBroadcastAlert({
+  parentId,
+  deviceId,
+  deviceName,
+  type,
+  severity,
+  title,
+  message,
+  occurredAtMs = Date.now(),
+}) {
+  const safeType = ALLOWED_ALERT_TYPES.has(type) ? type : 'ADMIN_DISABLED';
+  const safeSeverity = ALLOWED_ALERT_SEVERITIES.has(severity) ? severity : 'WARNING';
+  const safeTitle = String(title || 'Safety Alert').trim().slice(0, 120);
+  const safeMessage = String(message || '').trim().slice(0, 240);
+  const safeDeviceName = String(deviceName || 'Astha Bird').trim().slice(0, 60);
+  const id = crypto.randomUUID();
+
+  db.prepare(`
+    INSERT INTO safety_alerts (
+      id, parent_id, device_id, device_name, type, severity, title, message, is_read, occurred_at_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+  `).run(id, parentId, deviceId, safeDeviceName, safeType, safeSeverity, safeTitle, safeMessage, occurredAtMs);
+
+  const dto = {
+    id,
+    deviceId,
+    deviceName: safeDeviceName,
+    type: safeType,
+    severity: safeSeverity,
+    title: safeTitle,
+    message: safeMessage,
+    isRead: false,
+    occurredAtMs,
+  };
+
+  sendToParent(parentId, { type: 'alert.new', alert: dto });
+
+  // Fire-and-forget FCM push when configured
+  const tokenRows = db.prepare('SELECT token FROM push_tokens WHERE user_id = ?').all(parentId);
+  if (tokenRows.length > 0 && isFcmConfigured()) {
+    const tokens = tokenRows.map((r) => r.token);
+    sendFcmPushToTokens({
+      tokens,
+      title: `${safeDeviceName}: ${safeTitle}`,
+      body: safeMessage,
+      priority: safeSeverity === 'CRITICAL' ? 'HIGH' : 'NORMAL',
+      data: {
+        alertId: id,
+        deviceId,
+        deviceName: safeDeviceName,
+        alertType: safeType,
+        severity: safeSeverity,
+        occurredAtMs: String(occurredAtMs),
+      },
+      logger: fastify.log,
+      onInvalidToken: (badToken) => {
+        db.prepare('DELETE FROM push_tokens WHERE token = ?').run(badToken);
+      },
+    }).catch((err) => fastify.log.warn(err, '[fcm] Dispatch failed'));
+  }
+
+  return dto;
+}
+
 function evaluateSafeZones(deviceId, parentId, lat, lng, occurredAtMs) {
   const zones = db.prepare('SELECT * FROM safe_zones WHERE device_id = ? AND is_active = 1').all(deviceId);
   if (zones.length === 0) return;
@@ -345,16 +426,29 @@ function evaluateSafeZones(deviceId, parentId, lat, lng, occurredAtMs) {
       db.prepare('UPDATE safe_zones SET last_state = ?, updated_at_ms = ? WHERE id = ?')
         .run(nextState, occurredAtMs, zone.id);
       if (prevState === 'inside' || prevState === 'outside' || nextState === 'outside') {
+        const isExit = nextState === 'outside';
         sendToParent(parentId, {
           type: 'geofence.alert',
           zoneId: zone.id,
           zoneName: zone.name,
           deviceId,
           deviceName,
-          transition: nextState === 'outside' ? 'exit' : 'enter',
+          transition: isExit ? 'exit' : 'enter',
           latitude: lat,
           longitude: lng,
           distanceMeters: Math.round(dist),
+          occurredAtMs,
+        });
+        createAndBroadcastAlert({
+          parentId,
+          deviceId,
+          deviceName,
+          type: isExit ? 'SAFE_ZONE_EXIT' : 'SAFE_ZONE_ENTER',
+          severity: isExit ? 'CRITICAL' : 'INFO',
+          title: isExit ? `Left ${zone.name}` : `Arrived at ${zone.name}`,
+          message: isExit
+            ? `${deviceName} moved outside safe zone "${zone.name}" (${Math.round(dist)}m away).`
+            : `${deviceName} entered safe zone "${zone.name}".`,
           occurredAtMs,
         });
       }
@@ -399,8 +493,9 @@ function normalizeUpdateAppKey(raw) {
 // ---------------------------------------------------------------------------
 fastify.get('/health', async () => ({
   status: 'ok',
-  version: '1.2.0',
+  version: '1.3.0',
   smtpConfigured: isSmtpConfigured(),
+  fcmConfigured: isFcmConfigured(),
   serverTimeMs: Date.now(),
 }));
 
@@ -1037,6 +1132,255 @@ fastify.post('/api/v1/pairing/create', async (request, reply) => {
   return reply.code(201).send({ code, qrPayload, expiresAtMs });
 });
 
+fastify.get('/api/v1/pairing/provisioning-info', async (request, reply) => {
+  const auth = requireParent(request, reply);
+  if (!auth) return;
+  const manifest = readReleasesManifest();
+  const birdEntry = manifest && (manifest.bird || manifest.child);
+  const rawApkUrl = config.birdProvisioningApkUrl || (birdEntry && birdEntry.apkUrl) || '';
+  const apkUrl = validateAllowedUpdateUrl(rawApkUrl);
+  const sha256Checksum = config.birdProvisioningSha256Checksum
+    || (birdEntry && (birdEntry.sha256UrlSafe || birdEntry.sha256Base64))
+    || null;
+  const configured = Boolean(apkUrl && sha256Checksum);
+
+  const payload = configured ? JSON.stringify({
+    'android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME':
+      'com.aistudio.nirapodchild.mzvqkr/com.example.child.receiver.NirapodDeviceAdminReceiver',
+    'android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION': apkUrl,
+    'android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_CHECKSUM': sha256Checksum,
+    'android.app.extra.PROVISIONING_LEAVE_ALL_SYSTEM_APPS_ENABLED': true,
+    'android.app.extra.PROVISIONING_SKIP_ENCRYPTION': false,
+    'android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE': {
+      server: `https://${config.publicDomain}`,
+    },
+  }) : null;
+
+  return reply.send({
+    configured,
+    apkUrl: apkUrl || null,
+    sha256Checksum: sha256Checksum || null,
+    provisioningQrPayload: payload,
+    requireDeviceOwnerPairing: config.requireDeviceOwnerPairing,
+    adbCommand: 'adb shell dpm set-device-owner com.aistudio.nirapodchild.mzvqkr/com.example.child.receiver.NirapodDeviceAdminReceiver',
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Parent Push Tokens & Safety Alerts Inbox
+// ---------------------------------------------------------------------------
+fastify.get('/api/v1/account/push-status', async (request, reply) => {
+  const auth = requireParent(request, reply);
+  if (!auth) return;
+  const count = db.prepare('SELECT COUNT(*) AS cnt FROM push_tokens WHERE user_id = ?').get(auth.userRow.id).cnt;
+  return reply.send({
+    fcmServerConfigured: isFcmConfigured(),
+    registeredTokens: count,
+    deliveryMode: isFcmConfigured() && count > 0 ? 'FCM_PRIMARY' : 'VPS_FALLBACK',
+  });
+});
+
+fastify.post('/api/v1/account/push-token', async (request, reply) => {
+  const auth = requireParent(request, reply);
+  if (!auth) return;
+  const token = String((request.body && request.body.fcmToken) || '').trim();
+  const platform = String((request.body && request.body.platform) || 'android').trim().slice(0, 20);
+  if (token.length < 20 || token.length > 512) {
+    return reply.code(400).send({ error: 'invalid_token', message: 'Valid FCM token required.' });
+  }
+  const nowMs = Date.now();
+  db.prepare(`
+    INSERT INTO push_tokens (token, user_id, session_id, platform, updated_at_ms)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(token) DO UPDATE SET
+      user_id = excluded.user_id,
+      session_id = excluded.session_id,
+      platform = excluded.platform,
+      updated_at_ms = excluded.updated_at_ms
+  `).run(token, auth.userRow.id, auth.sessionId, platform, nowMs);
+
+  return reply.send({ ok: true, fcmServerConfigured: isFcmConfigured() });
+});
+
+fastify.delete('/api/v1/account/push-token', async (request, reply) => {
+  const auth = requireParent(request, reply);
+  if (!auth) return;
+  const token = String((request.body && request.body.fcmToken) || '').trim();
+  if (token) {
+    db.prepare('DELETE FROM push_tokens WHERE token = ? AND user_id = ?').run(token, auth.userRow.id);
+  }
+  return reply.send({ ok: true });
+});
+
+fastify.get('/api/v1/alerts', async (request, reply) => {
+  const auth = requireParent(request, reply);
+  if (!auth) return;
+  const limit = Math.max(1, Math.min(100, Number((request.query && request.query.limit) || 50)));
+  const rows = db.prepare(`
+    SELECT * FROM safety_alerts
+    WHERE parent_id = ?
+    ORDER BY occurred_at_ms DESC
+    LIMIT ?
+  `).all(auth.userRow.id, limit);
+  const unreadCount = db.prepare('SELECT COUNT(*) AS cnt FROM safety_alerts WHERE parent_id = ? AND is_read = 0')
+    .get(auth.userRow.id).cnt;
+  return reply.send({
+    alerts: rows.map(buildAlertDto),
+    unreadCount,
+    fcmServerConfigured: isFcmConfigured(),
+  });
+});
+
+fastify.post('/api/v1/alerts/read-all', async (request, reply) => {
+  const auth = requireParent(request, reply);
+  if (!auth) return;
+  db.prepare('UPDATE safety_alerts SET is_read = 1 WHERE parent_id = ? AND is_read = 0').run(auth.userRow.id);
+  return reply.send({ ok: true, unreadCount: 0 });
+});
+
+fastify.post('/api/v1/alerts/:id/read', async (request, reply) => {
+  const auth = requireParent(request, reply);
+  if (!auth) return;
+  const alertId = String(request.params.id || '');
+  db.prepare('UPDATE safety_alerts SET is_read = 1 WHERE id = ? AND parent_id = ?').run(alertId, auth.userRow.id);
+  const unreadCount = db.prepare('SELECT COUNT(*) AS cnt FROM safety_alerts WHERE parent_id = ? AND is_read = 0')
+    .get(auth.userRow.id).cnt;
+  return reply.send({ ok: true, unreadCount });
+});
+
+// ---------------------------------------------------------------------------
+// Parent Remote Phone Lock & Daily App Usage Report
+// ---------------------------------------------------------------------------
+fastify.post('/api/v1/devices/:id/lock', async (request, reply) => {
+  const auth = requireEntitledParent(request, reply);
+  if (!auth) return;
+  const deviceId = String(request.params.id || '');
+  const row = db.prepare('SELECT * FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, auth.userRow.id);
+  if (!row) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
+
+  const body = request.body || {};
+  const lockMessage = String(body.message || 'Phone locked by parent. Please return home or call immediately.')
+    .replace(/[\r\n]+/g, ' ')
+    .trim()
+    .slice(0, 180);
+  const rawPhone = String(body.callbackNumber || '').replace(/[^\d+\-\s()]/g, '').trim().slice(0, 24);
+  const callbackNumber = rawPhone || null;
+  const lockedAtMs = Date.now();
+
+  db.prepare(`
+    UPDATE devices
+    SET is_locked = 1, lock_message = ?, lock_callback_number = ?, locked_at_ms = ?
+    WHERE id = ? AND parent_id = ?
+  `).run(lockMessage, callbackNumber, lockedAtMs, deviceId, auth.userRow.id);
+
+  const delivered = sendToChild(deviceId, {
+    type: 'device.lock',
+    deviceId,
+    message: lockMessage,
+    callbackNumber,
+    lockedAtMs,
+  });
+
+  sendToParent(auth.userRow.id, {
+    type: 'lock.state',
+    deviceId,
+    isLocked: true,
+    lockMessage,
+    lockCallbackNumber: callbackNumber,
+    lockedAtMs,
+  });
+
+  createAndBroadcastAlert({
+    parentId: auth.userRow.id,
+    deviceId,
+    deviceName: row.name,
+    type: 'LOCK_CHANGED',
+    severity: 'INFO',
+    title: 'Phone locked remotely',
+    message: delivered
+      ? `${row.name} received the lock command.`
+      : `${row.name} is offline; lock will apply when it reconnects.`,
+    occurredAtMs: lockedAtMs,
+  });
+
+  return reply.send({
+    ok: true,
+    delivered,
+    isLocked: true,
+    lockMessage,
+    lockCallbackNumber: callbackNumber,
+    lockedAtMs,
+  });
+});
+
+fastify.post('/api/v1/devices/:id/unlock', async (request, reply) => {
+  const auth = requireParent(request, reply);
+  if (!auth) return;
+  const deviceId = String(request.params.id || '');
+  const row = db.prepare('SELECT * FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, auth.userRow.id);
+  if (!row) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
+
+  const nowMs = Date.now();
+  db.prepare(`
+    UPDATE devices
+    SET is_locked = 0, lock_message = NULL, lock_callback_number = NULL, locked_at_ms = 0
+    WHERE id = ? AND parent_id = ?
+  `).run(deviceId, auth.userRow.id);
+
+  const delivered = sendToChild(deviceId, { type: 'device.unlock', deviceId, unlockedAtMs: nowMs });
+  sendToParent(auth.userRow.id, {
+    type: 'lock.state',
+    deviceId,
+    isLocked: false,
+    lockMessage: null,
+    lockCallbackNumber: null,
+    lockedAtMs: 0,
+  });
+
+  return reply.send({ ok: true, delivered, isLocked: false });
+});
+
+fastify.get('/api/v1/devices/:id/usage', async (request, reply) => {
+  const auth = requireParent(request, reply);
+  if (!auth) return;
+  const deviceId = String(request.params.id || '');
+  const device = db.prepare('SELECT id, usage_access_granted FROM devices WHERE id = ? AND parent_id = ?')
+    .get(deviceId, auth.userRow.id);
+  if (!device) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
+
+  const requestedDate = String((request.query && request.query.date) || '').trim();
+  const row = /^\d{4}-\d{2}-\d{2}$/.test(requestedDate)
+    ? db.prepare('SELECT * FROM device_usage_reports WHERE device_id = ? AND report_date = ?').get(deviceId, requestedDate)
+    : db.prepare('SELECT * FROM device_usage_reports WHERE device_id = ? ORDER BY report_date DESC LIMIT 1').get(deviceId);
+
+  if (!row) {
+    return reply.send({
+      deviceId,
+      reportDate: requestedDate || new Date().toISOString().slice(0, 10),
+      totalScreenTimeMs: 0,
+      usageAccessGranted: Boolean(device.usage_access_granted),
+      updatedAtMs: 0,
+      entries: [],
+    });
+  }
+
+  let entries = [];
+  try {
+    entries = JSON.parse(row.entries_json || '[]');
+  } catch {
+    entries = [];
+  }
+
+  return reply.send({
+    deviceId,
+    reportDate: row.report_date,
+    totalScreenTimeMs: row.total_screen_time_ms,
+    usageAccessGranted: Boolean(device.usage_access_granted),
+    updatedAtMs: row.updated_at_ms,
+    entries,
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Parent Location History
 // ---------------------------------------------------------------------------
@@ -1361,12 +1705,22 @@ fastify.post(
         return { error: 'device_limit', status: 403, message: 'Astha Nest account reached maximum device limit.' };
       }
 
+      const deviceOwnerActive = body.deviceOwnerActive ? 1 : 0;
+      if (config.requireDeviceOwnerPairing && !deviceOwnerActive) {
+        return {
+          error: 'device_owner_required',
+          status: 403,
+          message: 'Managed Device (Device Owner) mode must be enabled on Astha Bird before pairing.',
+        };
+      }
+
       const deviceId = crypto.randomUUID();
       db.prepare('UPDATE pairing_codes SET claimed = 1 WHERE code = ?').run(code);
       db.prepare(`
-        INSERT INTO devices (id, parent_id, name, model, android_version, is_online, last_seen_at_ms, created_at_ms)
-        VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-      `).run(deviceId, parentRow.id, name, model, androidVersion, nowMs, nowMs);
+        INSERT INTO devices (
+          id, parent_id, name, model, android_version, is_online, device_owner_active, last_seen_at_ms, created_at_ms
+        ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+      `).run(deviceId, parentRow.id, name, model, androidVersion, deviceOwnerActive, nowMs, nowMs);
 
       return { deviceId, parentId: parentRow.id, name, nowMs };
     });
@@ -1409,6 +1763,10 @@ fastify.get('/api/v1/child/policy', async (request, reply) => {
     pinConfigured: Boolean(row.pin_hash),
     pinUpdatedAtMs: row.pin_updated_at_ms,
     locationIntervalSec: row.location_interval_sec,
+    isLocked: Boolean(row.is_locked),
+    lockMessage: row.lock_message || null,
+    lockCallbackNumber: row.lock_callback_number || null,
+    lockedAtMs: row.locked_at_ms || 0,
   });
 });
 
@@ -1422,14 +1780,24 @@ fastify.post('/api/v1/child/heartbeat', async (request, reply) => {
   const isCharging = body.isCharging ? 1 : 0;
   const signalQuality = String(body.signalQuality || 'Good').slice(0, 24);
   const deviceAdminActive = body.deviceAdminActive ? 1 : 0;
+  const deviceOwnerActive = body.deviceOwnerActive === undefined
+    ? child.deviceRow.device_owner_active
+    : (body.deviceOwnerActive ? 1 : 0);
+  const usageAccessGranted = body.usageAccessGranted === undefined
+    ? child.deviceRow.usage_access_granted
+    : (body.usageAccessGranted ? 1 : 0);
   const isOnline = body.isOnline === false ? 0 : 1;
 
   db.prepare(`
     UPDATE devices
     SET is_online = ?, battery_percent = ?, is_charging = ?, signal_quality = ?,
-        device_admin_active = ?, last_seen_at_ms = ?
+        device_admin_active = ?, device_owner_active = ?, usage_access_granted = ?, last_seen_at_ms = ?
     WHERE id = ? AND parent_id = ?
-  `).run(isOnline, batteryPercent, isCharging, signalQuality, deviceAdminActive, nowMs, deviceId, parentId);
+  `).run(
+    isOnline, batteryPercent, isCharging, signalQuality,
+    deviceAdminActive, deviceOwnerActive, usageAccessGranted, nowMs,
+    deviceId, parentId,
+  );
 
   sendToParent(parentId, {
     type: 'device.status',
@@ -1439,11 +1807,137 @@ fastify.post('/api/v1/child/heartbeat', async (request, reply) => {
     isCharging: Boolean(isCharging),
     signalQuality,
     deviceAdminActive: Boolean(deviceAdminActive),
+    deviceOwnerActive: Boolean(deviceOwnerActive),
+    usageAccessGranted: Boolean(usageAccessGranted),
     timestampMs: nowMs,
   });
 
   return reply.send({ ok: true, serverTimeMs: nowMs });
 });
+
+fastify.post(
+  '/api/v1/child/alerts',
+  { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
+  async (request, reply) => {
+    const child = requireActiveChild(request, reply);
+    if (!child) return;
+    const { deviceId, parentId } = child.payload;
+    const body = request.body || {};
+    const type = String(body.type || '').trim().toUpperCase();
+    const severity = String(body.severity || 'WARNING').trim().toUpperCase();
+    const title = String(body.title || '').trim();
+    const message = String(body.message || '').trim();
+    const occurredAtMs = Number(body.occurredAtMs) || Date.now();
+
+    if (!ALLOWED_ALERT_TYPES.has(type) || !title) {
+      return reply.code(400).send({ error: 'invalid_alert', message: 'Valid alert type and title required.' });
+    }
+
+    const dto = createAndBroadcastAlert({
+      parentId,
+      deviceId,
+      deviceName: child.deviceRow.name,
+      type,
+      severity,
+      title,
+      message,
+      occurredAtMs,
+    });
+
+    return reply.code(201).send({ ok: true, alert: dto });
+  },
+);
+
+fastify.post('/api/v1/child/lock-ack', async (request, reply) => {
+  const child = requireActiveChild(request, reply);
+  if (!child) return;
+  const { deviceId, parentId } = child.payload;
+  const body = request.body || {};
+  const isLocked = Boolean(body.isLocked);
+  const nowMs = Date.now();
+
+  if (!isLocked && child.deviceRow.is_locked) {
+    db.prepare(`
+      UPDATE devices
+      SET is_locked = 0, lock_message = NULL, lock_callback_number = NULL, locked_at_ms = 0
+      WHERE id = ? AND parent_id = ?
+    `).run(deviceId, parentId);
+    sendToParent(parentId, {
+      type: 'lock.state',
+      deviceId,
+      isLocked: false,
+      lockMessage: null,
+      lockCallbackNumber: null,
+      lockedAtMs: 0,
+    });
+    createAndBroadcastAlert({
+      parentId,
+      deviceId,
+      deviceName: child.deviceRow.name,
+      type: 'LOCK_CHANGED',
+      severity: 'INFO',
+      title: 'Phone unlocked with Parent PIN',
+      message: `${child.deviceRow.name} was unlocked locally.`,
+      occurredAtMs: nowMs,
+    });
+  }
+
+  return reply.send({ ok: true, isLocked });
+});
+
+fastify.post(
+  '/api/v1/child/usage',
+  { config: { rateLimit: { max: 20, timeWindow: '5 minutes' } } },
+  async (request, reply) => {
+    const child = requireActiveChild(request, reply);
+    if (!child) return;
+    const { deviceId, parentId } = child.payload;
+    const body = request.body || {};
+    const reportDate = String(body.reportDate || new Date().toISOString().slice(0, 10)).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(reportDate)) {
+      return reply.code(400).send({ error: 'invalid_date', message: 'reportDate must be YYYY-MM-DD.' });
+    }
+    const usageAccessGranted = body.usageAccessGranted === false ? 0 : 1;
+    const rawEntries = Array.isArray(body.entries) ? body.entries.slice(0, 20) : [];
+    const entries = rawEntries
+      .map((e) => ({
+        packageName: String((e && e.packageName) || '').trim().slice(0, 120),
+        appLabel: String((e && e.appLabel) || '').trim().slice(0, 60),
+        foregroundMs: Math.max(0, Math.min(86_400_000, Math.floor(Number((e && e.foregroundMs) || 0)))),
+        lastUsedAtMs: Math.max(0, Math.floor(Number((e && e.lastUsedAtMs) || 0))),
+      }))
+      .filter((e) => e.packageName && e.foregroundMs > 0);
+    const totalScreenTimeMs = Math.max(
+      0,
+      Math.min(86_400_000, Math.floor(Number(body.totalScreenTimeMs) || entries.reduce((sum, e) => sum + e.foregroundMs, 0))),
+    );
+    const nowMs = Date.now();
+
+    db.prepare('UPDATE devices SET usage_access_granted = ? WHERE id = ? AND parent_id = ?')
+      .run(usageAccessGranted, deviceId, parentId);
+
+    db.prepare(`
+      INSERT INTO device_usage_reports (id, device_id, report_date, total_screen_time_ms, entries_json, updated_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(device_id, report_date) DO UPDATE SET
+        total_screen_time_ms = excluded.total_screen_time_ms,
+        entries_json = excluded.entries_json,
+        updated_at_ms = excluded.updated_at_ms
+    `).run(crypto.randomUUID(), deviceId, reportDate, totalScreenTimeMs, JSON.stringify(entries), nowMs);
+
+    sendToParent(parentId, {
+      type: 'usage.updated',
+      deviceId,
+      reportDate,
+      totalScreenTimeMs,
+      usageAccessGranted: Boolean(usageAccessGranted),
+      updatedAtMs: nowMs,
+      entries,
+    });
+
+    return reply.send({ ok: true, reportDate, totalScreenTimeMs, updatedAtMs: nowMs });
+  },
+);
 
 fastify.post('/api/v1/child/location', async (request, reply) => {
   const child = requireActiveChild(request, reply);
@@ -1642,6 +2136,7 @@ fastify.get('/ws/signal', { websocket: true }, (socket, req) => {
           'webrtc.ice',
           'location.ping',
           'location.interval',
+          'usage.request',
         ]);
         if (!allowedTypes.has(msg.type)) return;
 
@@ -1708,6 +2203,8 @@ fastify.get('/ws/signal', { websocket: true }, (socket, req) => {
         'location.status',
         'device.status',
         'notification.new',
+        'usage.updated',
+        'lock.state',
       ]);
       if (!allowedTypes.has(msg.type)) return;
       sendToParent(parentId, { ...msg, deviceId });
@@ -1744,8 +2241,11 @@ setInterval(() => {
     const nowMs = Date.now();
     const cutoff = nowMs - config.locationRetentionDays * 86_400_000;
     const notifCutoff = nowMs - 7 * 86_400_000;
+    const alertCutoff = nowMs - 30 * 86_400_000;
     db.prepare('DELETE FROM location_points WHERE recorded_at_ms < ?').run(cutoff);
     db.prepare('DELETE FROM child_notifications WHERE posted_at_ms < ?').run(notifCutoff);
+    db.prepare('DELETE FROM safety_alerts WHERE occurred_at_ms < ?').run(alertCutoff);
+    db.prepare('DELETE FROM device_usage_reports WHERE updated_at_ms < ?').run(alertCutoff);
     db.prepare('DELETE FROM pairing_codes WHERE expires_at_ms < ?').run(nowMs);
     db.prepare('DELETE FROM emergency_unlock_codes WHERE expires_at_ms < ?').run(nowMs);
     db.prepare('DELETE FROM email_otps WHERE expires_at_ms < ?').run(nowMs - 86_400_000);

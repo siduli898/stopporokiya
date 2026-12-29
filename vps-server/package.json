@@ -7,7 +7,7 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "check": "node --check src/config.js && node --check src/security.js && node --check src/db.js && node --check src/mailer.js && node --check src/server.js && node --check src/cli/license-cli.js && node --check src/cli/user-cli.js",
+    "check": "node --check src/config.js && node --check src/security.js && node --check src/db.js && node --check src/mailer.js && node --check src/fcm.js && node --check src/server.js && node --check src/cli/license-cli.js && node --check src/cli/user-cli.js",
     "license:generate": "node src/cli/license-cli.js generate",
     "license:list": "node src/cli/license-cli.js list",
     "license:revoke": "node src/cli/license-cli.js revoke",

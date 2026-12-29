@@ -77,6 +77,12 @@ data class ChildDeviceDto(
     val addressLabel: String? = null,
     val locationUpdatedAtMs: Long = 0L,
     val locationIntervalSec: Int = 120,
+    val deviceOwnerActive: Boolean = false,
+    val usageAccessGranted: Boolean = false,
+    val isLocked: Boolean = false,
+    val lockMessage: String? = null,
+    val lockCallbackNumber: String? = null,
+    val lockedAtMs: Long = 0L,
 )
 
 @JsonClass(generateAdapter = true)
@@ -275,3 +281,86 @@ data class ProfileResponse(
     val activeSessionCount: Int = 1,
     val license: LicenseDto? = null,
 )
+
+@JsonClass(generateAdapter = true)
+data class ProvisioningInfoResponse(
+    val configured: Boolean = false,
+    val apkUrl: String? = null,
+    val sha256Checksum: String? = null,
+    val provisioningQrPayload: String? = null,
+    val requireDeviceOwnerPairing: Boolean = false,
+    val adbCommand: String = "adb shell dpm set-device-owner com.aistudio.nirapodchild.mzvqkr/com.example.child.receiver.NirapodDeviceAdminReceiver",
+)
+
+@JsonClass(generateAdapter = true)
+data class PushStatusResponse(
+    val fcmServerConfigured: Boolean = false,
+    val registeredTokens: Int = 0,
+    val deliveryMode: String = "VPS_FALLBACK",
+)
+
+@JsonClass(generateAdapter = true)
+data class PushTokenRequest(
+    val fcmToken: String,
+    val platform: String = "android",
+)
+
+@JsonClass(generateAdapter = true)
+data class SafetyAlertDto(
+    val id: String,
+    val deviceId: String = "",
+    val deviceName: String = "Child Device",
+    val type: String = "INFO",
+    val severity: String = "INFO",
+    val title: String = "Safety alert",
+    val message: String = "",
+    val isRead: Boolean = false,
+    val occurredAtMs: Long = 0L,
+)
+
+@JsonClass(generateAdapter = true)
+data class AlertsResponse(
+    val alerts: List<SafetyAlertDto> = emptyList(),
+    val unreadCount: Int = 0,
+    val fcmServerConfigured: Boolean = false,
+)
+
+@JsonClass(generateAdapter = true)
+data class UnreadCountResponse(
+    val ok: Boolean = false,
+    val unreadCount: Int = 0,
+)
+
+@JsonClass(generateAdapter = true)
+data class LockDeviceRequest(
+    val message: String,
+    val callbackNumber: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class LockDeviceResponse(
+    val ok: Boolean = false,
+    val delivered: Boolean = false,
+    val isLocked: Boolean = false,
+    val lockMessage: String? = null,
+    val lockCallbackNumber: String? = null,
+    val lockedAtMs: Long = 0L,
+)
+
+@JsonClass(generateAdapter = true)
+data class AppUsageEntryDto(
+    val packageName: String = "",
+    val appLabel: String = "",
+    val durationMs: Long = 0L,
+)
+
+@JsonClass(generateAdapter = true)
+data class UsageReportResponse(
+    val deviceId: String = "",
+    val reportDate: String = "",
+    val totalScreenTimeMs: Long = 0L,
+    val usageAccessGranted: Boolean = false,
+    val updatedAtMs: Long = 0L,
+    val entries: List<AppUsageEntryDto> = emptyList(),
+)
+

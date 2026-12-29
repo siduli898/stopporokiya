@@ -31,13 +31,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -98,6 +103,11 @@ fun HomeDashboardScreen(
     onStartStream: (ChildDevice, StreamMode) -> Unit,
     onOpenMap: (ChildDevice) -> Unit,
     onUnpairDevice: (String) -> Unit,
+    unreadAlertCount: Int = 0,
+    lockUiBusy: Boolean = false,
+    onOpenAlerts: () -> Unit = {},
+    onRequestLockDevice: (ChildDevice) -> Unit = {},
+    onUnlockDevice: (String) -> Unit = {},
 ) {
     val haptics = rememberNirapodHaptics()
     var pendingUnpair by remember { mutableStateOf<ChildDevice?>(null) }
@@ -154,6 +164,34 @@ fun HomeDashboardScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                            }
+                            IconButton(
+                                onClick = {
+                                    haptics.tap()
+                                    onOpenAlerts()
+                                },
+                                modifier = Modifier.testTag("open_alerts_button"),
+                            ) {
+                                BadgedBox(
+                                    badge = {
+                                        if (unreadAlertCount > 0) {
+                                            Badge(
+                                                containerColor = MaterialTheme.colorScheme.error,
+                                                contentColor = MaterialTheme.colorScheme.onError,
+                                            ) {
+                                                Text(
+                                                    text = if (unreadAlertCount > 9) "9+" else unreadAlertCount.toString(),
+                                                )
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Notifications,
+                                        contentDescription = "Safety alerts",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
                             }
                             IconButton(
                                 onClick = {
@@ -314,6 +352,15 @@ fun HomeDashboardScreen(
                                 },
                                 onStartStream = { mode -> onStartStream(device, mode) },
                                 onOpenMap = { onOpenMap(device) },
+                                lockUiBusy = lockUiBusy,
+                                onToggleLock = {
+                                    haptics.tap()
+                                    if (device.isLocked) {
+                                        onUnlockDevice(device.id)
+                                    } else {
+                                        onRequestLockDevice(device)
+                                    }
+                                },
                                 onRequestUnpair = {
                                     haptics.tap()
                                     pendingUnpair = device
@@ -428,6 +475,8 @@ private fun ChildDeviceCard(
     onSelect: () -> Unit,
     onStartStream: (StreamMode) -> Unit,
     onOpenMap: () -> Unit,
+    lockUiBusy: Boolean,
+    onToggleLock: () -> Unit,
     onRequestUnpair: () -> Unit,
 ) {
     val elevation by animateDpAsState(
@@ -510,44 +559,87 @@ private fun ChildDeviceCard(
 
         Spacer(Modifier.height(12.dp))
 
-        // Guard badge & last seen row
+        // Guard badge, Lock status & last seen row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = if (device.antiUninstallEnabled) {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
-                } else {
-                    MaterialTheme.colorScheme.tertiaryContainer
-                },
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (device.antiUninstallEnabled) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                    } else {
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    },
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Shield,
-                        contentDescription = null,
-                        tint = if (device.antiUninstallEnabled) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onTertiaryContainer
-                        },
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                        text = if (device.antiUninstallEnabled) "PIN Locked" else "Guard Off",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (device.antiUninstallEnabled) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onTertiaryContainer
-                        },
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Shield,
+                            contentDescription = null,
+                            tint = if (device.antiUninstallEnabled) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            },
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = if (device.antiUninstallEnabled) "PIN Locked" else "Guard Off",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (device.antiUninstallEnabled) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            },
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (device.isLocked) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable(enabled = !lockUiBusy, onClick = onToggleLock)
+                        .testTag("home_lock_toggle_${device.id}"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (device.isLocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
+                            contentDescription = null,
+                            tint = if (device.isLocked) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = if (device.isLocked) "Locked" else "Lock",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (device.isLocked) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
                 }
             }
             Text(

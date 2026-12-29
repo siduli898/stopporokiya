@@ -14,17 +14,22 @@ import com.example.data.model.ActiveSession
 import com.example.data.model.ActivityEvent
 import com.example.data.model.AppSettings
 import com.example.data.model.AppUpdateInfo
+import com.example.data.model.AppUsageEntry
 import com.example.data.model.AuthSession
 import com.example.data.model.ChildDevice
 import com.example.data.model.ChildNotification
 import com.example.data.model.ConnectionState
+import com.example.data.model.DailyUsageReport
 import com.example.data.model.EmergencyUnlockCode
 import com.example.data.model.IceServerConfig
 import com.example.data.model.LicenseInfo
 import com.example.data.model.LicenseStatus
 import com.example.data.model.LocationPoint
 import com.example.data.model.PairingCode
+import com.example.data.model.ProvisioningInfo
+import com.example.data.model.PushDeliveryStatus
 import com.example.data.model.SafeZone
+import com.example.data.model.SafetyAlert
 import com.example.data.model.UiResult
 import com.example.data.remote.ActivateLicenseRequest
 import com.example.data.remote.ChangePasswordRequest
@@ -35,8 +40,10 @@ import com.example.data.remote.ForgotPasswordRequest
 import com.example.data.remote.GuardPinRequest
 import com.example.data.remote.GuardToggleRequest
 import com.example.data.remote.LicenseDto
+import com.example.data.remote.LockDeviceRequest
 import com.example.data.remote.LoginRequest
 import com.example.data.remote.LogoutOthersRequest
+import com.example.data.remote.PushTokenRequest
 import com.example.data.remote.RefreshRequest
 import com.example.data.remote.RegisterRequest
 import com.example.data.remote.ResetPasswordRequest
@@ -47,6 +54,7 @@ import com.example.data.remote.UpdateSafeZoneRequest
 import com.example.data.remote.VerifyEmailRequest
 import com.example.data.remote.VpsClientFactory
 import com.example.data.webrtc.WebRtcSessionManager
+import com.example.notifications.AlertNotifier
 import java.security.MessageDigest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -138,6 +146,8 @@ class NirapodRepository(
                             isCharging = event.isCharging,
                             signalQuality = event.signalQuality,
                             deviceAdminActive = event.deviceAdminActive,
+                            deviceOwnerActive = event.deviceOwnerActive,
+                            usageAccessGranted = event.usageAccessGranted,
                             lastSeenAt = event.timestampMs,
                         ),
                     )
@@ -187,6 +197,37 @@ class NirapodRepository(
                         createdAt = event.occurredAtMs,
                     ),
                 )
+            }
+            is SignalEvent.AlertReceived -> {
+                db.activityEventDao().insert(
+                    ActivityEventEntity(
+                        deviceId = event.deviceId,
+                        category = "alert",
+                        title = event.title,
+                        detail = event.message,
+                        createdAt = event.occurredAtMs,
+                    ),
+                )
+                AlertNotifier.showAlert(
+                    context = context,
+                    notificationId = event.id.hashCode(),
+                    title = event.title,
+                    message = event.message,
+                    severity = event.severity,
+                )
+            }
+            is SignalEvent.LockStateChanged -> {
+                val existing = db.deviceDao().getById(event.deviceId)
+                if (existing != null) {
+                    db.deviceDao().upsert(
+                        existing.copy(
+                            isLocked = event.isLocked,
+                            lockMessage = event.lockMessage,
+                            lockCallbackNumber = event.lockCallbackNumber,
+                            lockedAtMs = event.lockedAtMs,
+                        ),
+                    )
+                }
             }
             else -> Unit
         }
@@ -948,6 +989,223 @@ class NirapodRepository(
             }
         }
 
+    suspend fun fetchProvisioningInfo(): UiResult<ProvisioningInfo> = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+        runCatching {
+            val response = clientFactory.getService(url).getProvisioningInfo()
+            if (response.isSuccessful && response.body() != null) {
+                val b = response.body()!!
+                UiResult.Success(
+                    ProvisioningInfo(
+                        configured = b.configured,
+                        apkUrl = b.apkUrl,
+                        sha256Checksum = b.sha256Checksum,
+                        provisioningQrPayload = b.provisioningQrPayload,
+                        requireDeviceOwnerPairing = b.requireDeviceOwnerPairing,
+                        adbCommand = b.adbCommand,
+                    ),
+                )
+            } else {
+                UiResult.Error(
+                    clientFactory.parseError(response.errorBody()?.string(), "Could not load provisioning QR."),
+                    response.code(),
+                )
+            }
+        }.getOrElse { ex -> UiResult.Error(friendlyNetworkError(ex)) }
+    }
+
+    suspend fun fetchPushStatus(): UiResult<PushDeliveryStatus> = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+        runCatching {
+            val response = clientFactory.getService(url).getPushStatus()
+            if (response.isSuccessful && response.body() != null) {
+                val b = response.body()!!
+                UiResult.Success(
+                    PushDeliveryStatus(
+                        fcmServerConfigured = b.fcmServerConfigured,
+                        registeredTokens = b.registeredTokens,
+                        deliveryMode = b.deliveryMode,
+                        unavailable = false,
+                    ),
+                )
+            } else if (response.code() == 404) {
+                UiResult.Success(PushDeliveryStatus(unavailable = true))
+            } else {
+                UiResult.Error(
+                    clientFactory.parseError(response.errorBody()?.string(), "Could not load alert delivery status."),
+                    response.code(),
+                )
+            }
+        }.getOrElse { ex -> UiResult.Error(friendlyNetworkError(ex)) }
+    }
+
+    suspend fun registerPushToken(token: String): UiResult<Unit> = withContext(Dispatchers.IO) {
+        val clean = token.trim()
+        if (clean.length < 20) return@withContext UiResult.Error("Invalid push token.")
+        val url = prefs.getVpsUrl()
+        val access = prefs.getAccessToken()
+        if (url.isBlank() || access.isBlank()) return@withContext UiResult.Error("Not signed in.")
+        runCatching {
+            val response = clientFactory.getService(url).registerPushToken(PushTokenRequest(clean))
+            if (response.isSuccessful) UiResult.Success(Unit)
+            else UiResult.Error("Could not register push token.", response.code())
+        }.getOrElse { ex -> UiResult.Error(friendlyNetworkError(ex)) }
+    }
+
+    suspend fun fetchAlerts(limit: Int = 50): UiResult<Pair<List<SafetyAlert>, Int>> = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+        runCatching {
+            val response = clientFactory.getService(url).getAlerts(limit)
+            if (response.isSuccessful && response.body() != null) {
+                val body = response.body()!!
+                val mapped = body.alerts.map {
+                    SafetyAlert(
+                        id = it.id,
+                        deviceId = it.deviceId,
+                        deviceName = it.deviceName,
+                        type = it.type,
+                        severity = it.severity,
+                        title = it.title,
+                        message = it.message,
+                        isRead = it.isRead,
+                        occurredAtMs = it.occurredAtMs,
+                    )
+                }
+                UiResult.Success(mapped to body.unreadCount)
+            } else {
+                UiResult.Error(
+                    clientFactory.parseError(response.errorBody()?.string(), "Could not load alerts."),
+                    response.code(),
+                )
+            }
+        }.getOrElse { ex -> UiResult.Error(friendlyNetworkError(ex)) }
+    }
+
+    suspend fun markAllAlertsRead(): UiResult<Unit> = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+        runCatching {
+            val response = clientFactory.getService(url).markAllAlertsRead()
+            if (response.isSuccessful) UiResult.Success(Unit)
+            else UiResult.Error("Could not mark alerts read.", response.code())
+        }.getOrElse { ex -> UiResult.Error(friendlyNetworkError(ex)) }
+    }
+
+    suspend fun markAlertRead(alertId: String): UiResult<Int> = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+        runCatching {
+            val response = clientFactory.getService(url).markAlertRead(alertId)
+            if (response.isSuccessful && response.body() != null) {
+                UiResult.Success(response.body()!!.unreadCount)
+            } else {
+                UiResult.Error("Could not update alert.", response.code())
+            }
+        }.getOrElse { ex -> UiResult.Error(friendlyNetworkError(ex)) }
+    }
+
+    suspend fun lockDevice(
+        deviceId: String,
+        message: String,
+        callbackNumber: String?,
+    ): UiResult<Boolean> = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+        val cleanMsg = message.trim().take(180).ifBlank {
+            "Phone locked by parent. Please return home or call immediately."
+        }
+        val cleanPhone = callbackNumber?.trim()?.take(24)?.takeIf { it.isNotEmpty() }
+        runCatching {
+            val response = clientFactory.getService(url).lockDevice(
+                deviceId = deviceId,
+                request = LockDeviceRequest(message = cleanMsg, callbackNumber = cleanPhone),
+            )
+            if (response.isSuccessful && response.body() != null) {
+                val b = response.body()!!
+                val existing = db.deviceDao().getById(deviceId)
+                if (existing != null) {
+                    db.deviceDao().upsert(
+                        existing.copy(
+                            isLocked = true,
+                            lockMessage = b.lockMessage ?: cleanMsg,
+                            lockCallbackNumber = b.lockCallbackNumber ?: cleanPhone,
+                            lockedAtMs = b.lockedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                        ),
+                    )
+                }
+                UiResult.Success(b.delivered)
+            } else {
+                UiResult.Error(
+                    clientFactory.parseError(response.errorBody()?.string(), "Could not lock phone."),
+                    response.code(),
+                )
+            }
+        }.getOrElse { ex -> UiResult.Error(friendlyNetworkError(ex)) }
+    }
+
+    suspend fun unlockDevice(deviceId: String): UiResult<Boolean> = withContext(Dispatchers.IO) {
+        val url = prefs.getVpsUrl()
+        if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+        runCatching {
+            val response = clientFactory.getService(url).unlockDevice(deviceId)
+            if (response.isSuccessful && response.body() != null) {
+                val existing = db.deviceDao().getById(deviceId)
+                if (existing != null) {
+                    db.deviceDao().upsert(
+                        existing.copy(
+                            isLocked = false,
+                            lockMessage = null,
+                            lockCallbackNumber = null,
+                            lockedAtMs = 0L,
+                        ),
+                    )
+                }
+                UiResult.Success(response.body()!!.delivered)
+            } else {
+                UiResult.Error(
+                    clientFactory.parseError(response.errorBody()?.string(), "Could not unlock phone."),
+                    response.code(),
+                )
+            }
+        }.getOrElse { ex -> UiResult.Error(friendlyNetworkError(ex)) }
+    }
+
+    suspend fun fetchUsageReport(deviceId: String, date: String? = null): UiResult<DailyUsageReport> =
+        withContext(Dispatchers.IO) {
+            val url = prefs.getVpsUrl()
+            if (url.isBlank()) return@withContext UiResult.Error("Server connection is unavailable.")
+            runCatching {
+                val response = clientFactory.getService(url).getUsageReport(deviceId, date)
+                if (response.isSuccessful && response.body() != null) {
+                    val b = response.body()!!
+                    UiResult.Success(
+                        DailyUsageReport(
+                            deviceId = b.deviceId.ifBlank { deviceId },
+                            reportDate = b.reportDate,
+                            totalScreenTimeMs = b.totalScreenTimeMs,
+                            usageAccessGranted = b.usageAccessGranted,
+                            updatedAtMs = b.updatedAtMs,
+                            entries = b.entries.map {
+                                AppUsageEntry(it.packageName, it.appLabel, it.durationMs)
+                            },
+                        ),
+                    )
+                } else {
+                    UiResult.Error(
+                        clientFactory.parseError(response.errorBody()?.string(), "Could not load app usage."),
+                        response.code(),
+                    )
+                }
+            }.getOrElse { ex -> UiResult.Error(friendlyNetworkError(ex)) }
+        }
+
+    fun requestUsageRefresh(deviceId: String): Boolean {
+        return signaling.requestUsageReport(deviceId)
+    }
+
     suspend fun setOnboardingCompleted(completed: Boolean = true) {
         prefs.setOnboardingCompleted(completed)
     }
@@ -1031,6 +1289,12 @@ class NirapodRepository(
         addressLabel = addressLabel,
         locationUpdatedAt = locationUpdatedAtMs,
         locationIntervalSec = locationIntervalSec,
+        deviceOwnerActive = deviceOwnerActive,
+        usageAccessGranted = usageAccessGranted,
+        isLocked = isLocked,
+        lockMessage = lockMessage,
+        lockCallbackNumber = lockCallbackNumber,
+        lockedAtMs = lockedAtMs,
     )
 
     private fun LicenseDto.toDomain(): LicenseInfo {

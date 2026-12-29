@@ -99,6 +99,13 @@ class BootReceiver : BroadcastReceiver() {
                     putExtra(ChildProtectionService.EXTRA_FROM_BACKGROUND, true)
                 }
                 ContextCompat.startForegroundService(context, svc)
+
+                if (state.isLocked) {
+                    val lockIntent = Intent(context, com.example.child.ui.LockScreenActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    }
+                    runCatching { context.startActivity(lockIntent) }
+                }
             }.onFailure {
                 Log.w(TAG, "Unable to restart protection service from $action", it)
             }

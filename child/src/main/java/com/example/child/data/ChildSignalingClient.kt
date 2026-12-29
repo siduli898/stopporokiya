@@ -29,6 +29,9 @@ sealed class ChildSignalCommand {
     data class LocationInterval(val intervalSec: Int) : ChildSignalCommand()
     data class GuardPolicy(val antiUninstallEnabled: Boolean) : ChildSignalCommand()
     data object PinUpdated : ChildSignalCommand()
+    data class DeviceLock(val message: String, val callbackNumber: String, val lockedAtMs: Long) : ChildSignalCommand()
+    data object DeviceUnlock : ChildSignalCommand()
+    data object UsageRequest : ChildSignalCommand()
 }
 
 class ChildSignalingClient(
@@ -155,6 +158,14 @@ class ChildSignalingClient(
         )
     }
 
+    fun sendLockState(isLocked: Boolean) {
+        send(
+            JSONObject()
+                .put("type", "lock.state")
+                .put("isLocked", isLocked),
+        )
+    }
+
     private fun send(json: JSONObject) {
         socket?.send(json.toString())
     }
@@ -200,6 +211,15 @@ class ChildSignalingClient(
                     ChildSignalCommand.GuardPolicy(j.optBoolean("antiUninstallEnabled", false)),
                 )
                 "guard.pin_updated" -> _commands.tryEmit(ChildSignalCommand.PinUpdated)
+                "device.lock" -> _commands.tryEmit(
+                    ChildSignalCommand.DeviceLock(
+                        message = j.optString("message", "Phone locked by parent. Please return home or call immediately."),
+                        callbackNumber = j.optString("callbackNumber", ""),
+                        lockedAtMs = j.optLong("lockedAtMs", System.currentTimeMillis()),
+                    ),
+                )
+                "device.unlock" -> _commands.tryEmit(ChildSignalCommand.DeviceUnlock)
+                "usage.request" -> _commands.tryEmit(ChildSignalCommand.UsageRequest)
             }
         }
     }

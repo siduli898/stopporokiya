@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.LockReset
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -65,6 +66,7 @@ import com.example.data.model.AuthSession
 import com.example.data.model.ConnectionState
 import com.example.data.model.LicenseInfo
 import com.example.data.model.LicenseStatus
+import com.example.data.model.PushDeliveryStatus
 import com.example.data.model.VideoQualityPreset
 import com.example.ui.components.ConnectionStatusPill
 import com.example.ui.components.SoftSurfaceCard
@@ -100,6 +102,8 @@ fun AccountLicenseScreen(
     onToggleNotifyGuard: (Boolean) -> Unit,
     onClearCache: () -> Unit,
     onSignOut: () -> Unit,
+    pushStatus: PushDeliveryStatus = PushDeliveryStatus(),
+    onSyncPushToken: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val haptics = rememberNirapodHaptics()
@@ -584,6 +588,56 @@ fun AccountLicenseScreen(
                             onToggleNotifyGuard(it)
                         },
                     )
+                }
+            }
+
+            // Alert Delivery Status Card
+            SoftSurfaceCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.NotificationsActive,
+                        contentDescription = null,
+                        tint = if (pushStatus.deliveryMode == "FCM_PRIMARY") {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.tertiary
+                        },
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Alert Delivery",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = when {
+                                pushStatus.unavailable -> "Live Connection Fallback (update server for FCM)"
+                                pushStatus.deliveryMode == "FCM_PRIMARY" -> "Instant Push (FCM) active"
+                                pushStatus.fcmServerConfigured -> "Live Connection Fallback (awaiting device token)"
+                                else -> "Live Connection Fallback (FCM not configured)"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            haptics.tap()
+                            onSyncPushToken()
+                        },
+                        modifier = Modifier.testTag("sync_push_status_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = "Refresh alert delivery status",
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
             }
 

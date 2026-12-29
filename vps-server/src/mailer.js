@@ -13,9 +13,13 @@ function getTransporter() {
     host: config.smtp.host,
     port: config.smtp.port,
     secure: config.smtp.secure,
+    requireTLS: !config.smtp.secure,
     auth: {
       user: config.smtp.user,
       pass: config.smtp.pass,
+    },
+    tls: {
+      minVersion: 'TLSv1.2',
     },
     connectionTimeout: 10_000,
     greetingTimeout: 10_000,

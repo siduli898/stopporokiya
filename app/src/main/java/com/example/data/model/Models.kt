@@ -68,6 +68,12 @@ data class ChildDevice(
     val addressLabel: String?,
     val locationUpdatedAt: Long,
     val locationIntervalSec: Int,
+    val deviceOwnerActive: Boolean = false,
+    val usageAccessGranted: Boolean = false,
+    val isLocked: Boolean = false,
+    val lockMessage: String? = null,
+    val lockCallbackNumber: String? = null,
+    val lockedAtMs: Long = 0L,
 )
 
 data class LocationPoint(
@@ -182,3 +188,47 @@ data class AppUpdateInfo(
     val apkUrl: String?,
     val sha256: String?,
 )
+
+data class SafetyAlert(
+    val id: String,
+    val deviceId: String,
+    val deviceName: String,
+    val type: String,
+    val severity: String,
+    val title: String,
+    val message: String,
+    val isRead: Boolean,
+    val occurredAtMs: Long,
+)
+
+data class AppUsageEntry(
+    val packageName: String,
+    val appLabel: String,
+    val durationMs: Long,
+)
+
+data class DailyUsageReport(
+    val deviceId: String,
+    val reportDate: String,
+    val totalScreenTimeMs: Long,
+    val usageAccessGranted: Boolean,
+    val updatedAtMs: Long,
+    val entries: List<AppUsageEntry>,
+)
+
+data class PushDeliveryStatus(
+    val fcmServerConfigured: Boolean = false,
+    val registeredTokens: Int = 0,
+    val deliveryMode: String = "VPS_FALLBACK",
+    val unavailable: Boolean = false,
+)
+
+data class ProvisioningInfo(
+    val configured: Boolean = false,
+    val apkUrl: String? = null,
+    val sha256Checksum: String? = null,
+    val provisioningQrPayload: String? = null,
+    val requireDeviceOwnerPairing: Boolean = false,
+    val adbCommand: String = "adb shell dpm set-device-owner com.aistudio.nirapodchild.mzvqkr/com.example.child.receiver.NirapodDeviceAdminReceiver",
+)
+

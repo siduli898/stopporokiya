@@ -9,6 +9,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.app.admin.DevicePolicyManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -33,11 +34,16 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.child.ChildApplication
 import com.example.child.R
+import com.example.child.data.AlertUploadRequest
 import com.example.child.data.ChildSignalCommand
 import com.example.child.data.HeartbeatRequest
 import com.example.child.data.LocationUploadRequest
 import com.example.child.receiver.BootReceiver
 import com.example.child.receiver.NirapodDeviceAdminReceiver
+import com.example.child.ui.LockScreenActivity
+import com.example.child.util.AppUsageReporter
+import com.example.child.util.DeviceOwnerManager
+import com.example.child.util.TamperMonitor
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
@@ -94,7 +100,25 @@ class ChildProtectionService : Service() {
     private var isForegroundStarted = false
     private var startedLocationOnlyFromBackground = false
     private var isNetworkCallbackRegistered = false
+    private var isTamperReceiverRegistered = false
     private var isShuttingDownIntentionally = false
+    private var lastReportedGpsOff = false
+    private var lastReportedAirplaneOn = false
+    private var lastReportedBatteryLow = false
+    private var lastReportedSimHash: String? = null
+    private var lastUsageUploadMs = 0L
+
+    private val tamperReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action == Intent.ACTION_AIRPLANE_MODE_CHANGED ||
+                action == LocationManager.PROVIDERS_CHANGED_ACTION ||
+                action == LocationManager.MODE_CHANGED_ACTION
+            ) {
+                scope.launch { checkAndReportTamper() }
+            }
+        }
+    }
 
     private val fusedCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
@@ -136,6 +160,8 @@ class ChildProtectionService : Service() {
         fusedClient = runCatching { LocationServices.getFusedLocationProviderClient(this) }.getOrNull()
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         registerNetworkWatcher()
+        registerTamperWatcher()
+        DeviceOwnerManager.applyStrictPolicies(this)
         startLoops()
     }
 
@@ -176,6 +202,9 @@ class ChildProtectionService : Service() {
             currentIntervalSec = state.locationIntervalSec
             app.signaling.connect(state.vpsUrl, token)
             registerLocationUpdates(state.locationIntervalSec)
+            if (state.isLocked) {
+                launchLockScreen()
+            }
         }
         return START_STICKY
     }
@@ -336,6 +365,34 @@ class ChildProtectionService : Service() {
         }
     }
 
+    private fun registerTamperWatcher() {
+        if (isTamperReceiverRegistered) return
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
+                addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    addAction(LocationManager.MODE_CHANGED_ACTION)
+                }
+            }
+            ContextCompat.registerReceiver(this, tamperReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            isTamperReceiverRegistered = true
+        }.onFailure {
+            Log.w(TAG, "Unable to register tamper receiver", it)
+        }
+    }
+
+    private fun launchLockScreen() {
+        runCatching {
+            val intent = Intent(this, LockScreenActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            startActivity(intent)
+        }.onFailure {
+            Log.w(TAG, "Unable to launch LockScreenActivity", it)
+        }
+    }
+
     private fun startLoops() {
         val app = application as ChildApplication
 
@@ -440,6 +497,24 @@ class ChildProtectionService : Service() {
                         app.prefs.updatePolicy(antiUninstall = cmd.antiUninstallEnabled)
                     }
                     ChildSignalCommand.PinUpdated -> Unit
+                    is ChildSignalCommand.DeviceLock -> {
+                        app.prefs.setLockState(
+                            isLocked = true,
+                            message = cmd.message,
+                            callbackNumber = cmd.callbackNumber,
+                            lockedAtMs = cmd.lockedAtMs,
+                        )
+                        DeviceOwnerManager.lockScreenNow(this@ChildProtectionService)
+                        launchLockScreen()
+                        app.signaling.sendLockState(true)
+                    }
+                    ChildSignalCommand.DeviceUnlock -> {
+                        app.prefs.setLockState(isLocked = false, message = "", callbackNumber = "", lockedAtMs = 0L)
+                        app.signaling.sendLockState(false)
+                    }
+                    ChildSignalCommand.UsageRequest -> {
+                        uploadDailyUsage(force = true)
+                    }
                 }
             }
         }
@@ -479,6 +554,18 @@ class ChildProtectionService : Service() {
                 if (intervalChanged) {
                     registerLocationUpdates(policy.locationIntervalSec)
                 }
+                if (policy.isLocked != state.isLocked) {
+                    app.prefs.setLockState(
+                        isLocked = policy.isLocked,
+                        message = policy.lockMessage.orEmpty(),
+                        callbackNumber = policy.lockCallbackNumber.orEmpty(),
+                        lockedAtMs = policy.lockedAtMs,
+                    )
+                    if (policy.isLocked) {
+                        DeviceOwnerManager.lockScreenNow(this@ChildProtectionService)
+                        launchLockScreen()
+                    }
+                }
             }
         }
     }
@@ -488,7 +575,9 @@ class ChildProtectionService : Service() {
         val state = app.prefs.pairingState.first()
         if (!state.isPaired) return
         val battery = readBatteryStatus()
-        val adminActive = isDeviceAdminActive()
+        val adminActive = DeviceOwnerManager.isAdminActive(this)
+        val ownerActive = DeviceOwnerManager.isDeviceOwner(this)
+        val usageAccess = AppUsageReporter.hasUsageAccess(this)
         runCatching {
             app.apiFactory.service(state.vpsUrl).sendHeartbeat(
                 HeartbeatRequest(
@@ -496,9 +585,113 @@ class ChildProtectionService : Service() {
                     isCharging = battery.second,
                     signalQuality = resolveProtectionSignalStatus(),
                     deviceAdminActive = adminActive,
+                    deviceOwnerActive = ownerActive,
+                    usageAccessGranted = usageAccess,
                     isOnline = true,
                 ),
             )
+        }
+        checkAndReportTamper(batteryPercent = battery.first, isCharging = battery.second)
+        uploadDailyUsage(force = false)
+    }
+
+    private suspend fun checkAndReportTamper(batteryPercent: Int? = null, isCharging: Boolean = false) {
+        val app = application as ChildApplication
+        val state = app.prefs.pairingState.first()
+        if (!state.isPaired) return
+        val api = app.apiFactory.service(state.vpsUrl)
+        val snap = TamperMonitor.captureSnapshot(this)
+
+        if (!snap.gpsEnabled && !lastReportedGpsOff) {
+            lastReportedGpsOff = true
+            runCatching {
+                api.postAlert(
+                    AlertUploadRequest(
+                        type = "GPS_OFF",
+                        severity = "CRITICAL",
+                        title = "Location (GPS) turned off",
+                        message = "GPS was disabled on ${state.deviceName.ifBlank { "this phone" }}.",
+                    ),
+                )
+            }
+        } else if (snap.gpsEnabled) {
+            lastReportedGpsOff = false
+        }
+
+        if (snap.airplaneModeOn && !lastReportedAirplaneOn) {
+            lastReportedAirplaneOn = true
+            runCatching {
+                api.postAlert(
+                    AlertUploadRequest(
+                        type = "AIRPLANE_ON",
+                        severity = "CRITICAL",
+                        title = "Airplane mode enabled",
+                        message = "Network radios were turned off via Airplane mode.",
+                    ),
+                )
+            }
+        } else if (!snap.airplaneModeOn) {
+            lastReportedAirplaneOn = false
+        }
+
+        if (snap.simHash != null) {
+            val baseline = app.prefs.getSimHashBaseline()
+            if (baseline.isEmpty() && snap.simCount > 0) {
+                app.prefs.setSimHashBaseline(snap.simHash)
+                lastReportedSimHash = snap.simHash
+            } else if (baseline.isNotEmpty() && snap.simHash != baseline && snap.simHash != lastReportedSimHash) {
+                lastReportedSimHash = snap.simHash
+                val removed = snap.simCount == 0 || snap.simHash == "NO_SIM"
+                runCatching {
+                    api.postAlert(
+                        AlertUploadRequest(
+                            type = if (removed) "SIM_REMOVED" else "SIM_CHANGED",
+                            severity = "CRITICAL",
+                            title = if (removed) "SIM card removed" else "SIM card changed",
+                            message = if (removed) {
+                                "No active SIM card detected in this phone."
+                            } else {
+                                "A different SIM card was detected in this phone."
+                            },
+                        ),
+                    )
+                }
+            } else if (snap.simHash == baseline) {
+                lastReportedSimHash = baseline
+            }
+        }
+
+        if (batteryPercent != null) {
+            if (batteryPercent in 1..14 && !isCharging && !lastReportedBatteryLow) {
+                lastReportedBatteryLow = true
+                runCatching {
+                    api.postAlert(
+                        AlertUploadRequest(
+                            type = "BATTERY_LOW",
+                            severity = "WARNING",
+                            title = "Low battery ($batteryPercent%)",
+                            message = "${state.deviceName.ifBlank { "Child phone" }} battery is below 15%.",
+                        ),
+                    )
+                }
+            } else if (batteryPercent >= 20 || isCharging) {
+                lastReportedBatteryLow = false
+            }
+        }
+    }
+
+    private suspend fun uploadDailyUsage(force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastUsageUploadMs < 15L * 60L * 1000L) return
+        val app = application as ChildApplication
+        val state = app.prefs.pairingState.first()
+        if (!state.isPaired) return
+        val report = AppUsageReporter.collectTodayReport(this)
+        val ok = runCatching {
+            app.apiFactory.service(state.vpsUrl).uploadUsage(report).isSuccessful
+        }.getOrDefault(false)
+        if (ok) {
+            lastUsageUploadMs = now
         }
     }
 
@@ -719,6 +912,10 @@ class ChildProtectionService : Service() {
         if (isNetworkCallbackRegistered) {
             runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
             isNetworkCallbackRegistered = false
+        }
+        if (isTamperReceiverRegistered) {
+            runCatching { unregisterReceiver(tamperReceiver) }
+            isTamperReceiverRegistered = false
         }
         runCatching { fusedClient?.removeLocationUpdates(fusedCallback) }
         runCatching { locationManager?.removeUpdates(legacyLocationListener) }

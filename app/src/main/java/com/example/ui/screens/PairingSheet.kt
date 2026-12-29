@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.Button
@@ -33,11 +34,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
@@ -50,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.core.util.Formatters
 import com.example.core.util.QrCodeHelper
+import com.example.data.model.ProvisioningInfo
 import com.example.ui.components.rememberNirapodHaptics
 import com.example.ui.theme.TabularNumericStyle
 import com.example.ui.viewmodel.PairingUiState
@@ -58,6 +66,9 @@ import com.example.ui.viewmodel.PairingUiState
 @Composable
 fun PairingSheet(
     state: PairingUiState,
+    provisioningInfo: ProvisioningInfo? = null,
+    isLoadingProvisioning: Boolean = false,
+    onRefreshProvisioning: () -> Unit = {},
     onDismiss: () -> Unit,
     onRegenerate: () -> Unit,
     onCopied: (String) -> Unit,
@@ -66,6 +77,7 @@ fun PairingSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
     val haptics = rememberNirapodHaptics()
+    var selectedTab by remember { mutableIntStateOf(0) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -86,11 +98,46 @@ fun PairingSheet(
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
-                text = stringResource(R.string.pairing_subtitle),
+                text = if (selectedTab == 0) {
+                    stringResource(R.string.pairing_subtitle)
+                } else {
+                    "Factory-reset the child phone, tap the welcome screen 6 times, and scan this setup QR for strict Device Owner protection."
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
+
+            val tabs = listOf("Pairing Code", "Device Owner QR")
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                tabs.forEachIndexed { idx, label ->
+                    SegmentedButton(
+                        selected = selectedTab == idx,
+                        onClick = {
+                            haptics.tick()
+                            selectedTab = idx
+                            if (idx == 1 && provisioningInfo == null && !isLoadingProvisioning) {
+                                onRefreshProvisioning()
+                            }
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(idx, tabs.size),
+                        modifier = Modifier.testTag(if (idx == 0) "pairing_tab_code" else "pairing_tab_owner_qr"),
+                    ) {
+                        Text(label, maxLines = 1)
+                    }
+                }
+            }
+
+            if (selectedTab == 1) {
+                DeviceOwnerProvisioningTab(
+                    info = provisioningInfo,
+                    isLoading = isLoadingProvisioning,
+                    onRefresh = onRefreshProvisioning,
+                    onCopied = onCopied,
+                )
+                Spacer(Modifier.height(16.dp))
+                return@Column
+            }
 
             val contentKey = when {
                 state.isLoading -> "loading"
@@ -295,3 +342,161 @@ fun PairingSheet(
         }
     }
 }
+
+@Composable
+private fun DeviceOwnerProvisioningTab(
+    info: ProvisioningInfo?,
+    isLoading: Boolean,
+    onRefresh: () -> Unit,
+    onCopied: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val haptics = rememberNirapodHaptics()
+    val defaultAdb = "adb shell dpm set-device-owner com.aistudio.nirapodchild.mzvqkr/com.example.child.receiver.NirapodDeviceAdminReceiver"
+    val adbCommand = info?.adbCommand?.ifBlank { defaultAdb } ?: defaultAdb
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        when {
+            isLoading -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(190.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                }
+            }
+            info?.configured == true && !info.provisioningQrPayload.isNullOrBlank() -> {
+                val qrBitmap = remember(info.provisioningQrPayload) {
+                    QrCodeHelper.generateQrBitmap(info.provisioningQrPayload, sizePx = 520)
+                }
+                if (qrBitmap != null) {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shadowElevation = 2.dp,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(220.dp)
+                                .padding(12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(
+                                bitmap = qrBitmap.asImageBitmap(),
+                                contentDescription = "Device Owner provisioning QR code",
+                                modifier = Modifier.size(196.dp),
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = "After scanning, Astha Bird installs automatically with strict anti-uninstall and reboot persistence.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            else -> {
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.QrCode2,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.size(30.dp),
+                        )
+                        Text(
+                            text = "Provisioning QR not configured yet",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
+                        Text(
+                            text = "Set the Astha Bird APK download link and SHA-256 checksum on your server to enable zero-touch QR setup, or use the ADB command below.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        }
+
+        Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "ADB Fallback (no Google accounts on phone)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = adbCommand,
+                    style = MaterialTheme.typography.labelSmall.merge(TabularNumericStyle),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedButton(
+                onClick = {
+                    haptics.tap()
+                    onRefresh()
+                },
+                enabled = !isLoading,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("refresh_provisioning_button"),
+                shape = MaterialTheme.shapes.medium,
+            ) {
+                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Refresh")
+            }
+            Button(
+                onClick = {
+                    haptics.confirm()
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Astha Device Owner ADB Command", adbCommand))
+                    onCopied("ADB command copied.")
+                },
+                modifier = Modifier
+                    .weight(1.3f)
+                    .height(48.dp)
+                    .testTag("copy_adb_command_button"),
+                shape = MaterialTheme.shapes.medium,
+            ) {
+                Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Copy ADB")
+            }
+        }
+    }
+}
+

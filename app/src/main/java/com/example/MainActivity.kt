@@ -1,9 +1,13 @@
 package com.example
 
+import android.Manifest
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -45,7 +49,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -59,6 +65,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.data.model.ChildDevice
+import com.example.notifications.AlertNotifier
 import com.example.ui.components.rememberNirapodHaptics
 import com.example.ui.screens.AccountLicenseScreen
 import com.example.ui.screens.AuthOnboardingScreen
@@ -66,8 +74,10 @@ import com.example.ui.screens.GuardScreen
 import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.LiveMapScreen
 import com.example.ui.screens.LiveSessionScreen
+import com.example.ui.screens.LockDeviceSheet
 import com.example.ui.screens.NewUserOnboardingScreen
 import com.example.ui.screens.PairingSheet
+import com.example.ui.screens.SafetyAlertsSheet
 import com.example.ui.screens.StartupSplashScreen
 import com.example.ui.screens.VerifyEmailScreen
 import com.example.ui.theme.NirapodTheme
@@ -136,13 +146,40 @@ private fun NirapodParentApp(
     val accountSecurity by viewModel.accountSecurity.collectAsStateWithLifecycle()
     val resetPasswordState by viewModel.resetPasswordState.collectAsStateWithLifecycle()
     val verifyEmailState by viewModel.verifyEmailState.collectAsStateWithLifecycle()
+    val alerts by viewModel.alerts.collectAsStateWithLifecycle()
+    val unreadAlertCount by viewModel.unreadAlertCount.collectAsStateWithLifecycle()
+    val alertsUnavailable by viewModel.alertsUnavailable.collectAsStateWithLifecycle()
+    val isLoadingAlerts by viewModel.isLoadingAlerts.collectAsStateWithLifecycle()
+    val pushDeliveryStatus by viewModel.pushDeliveryStatus.collectAsStateWithLifecycle()
+    val usageReport by viewModel.usageReport.collectAsStateWithLifecycle()
+    val isLoadingUsage by viewModel.isLoadingUsage.collectAsStateWithLifecycle()
+    val usageUnavailable by viewModel.usageUnavailable.collectAsStateWithLifecycle()
+    val provisioningInfo by viewModel.provisioningInfo.collectAsStateWithLifecycle()
+    val isLoadingProvisioning by viewModel.isLoadingProvisioning.collectAsStateWithLifecycle()
+    val lockUiBusy by viewModel.lockUiBusy.collectAsStateWithLifecycle()
+
+    var showAlertsSheet by remember { mutableStateOf(false) }
+    var pendingLockDevice by remember { mutableStateOf<ChildDevice?>(null) }
 
     val haptics = rememberNirapodHaptics()
     val navContextForToast = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val notificationPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { /* Gracefully continue whether granted or denied */ }
+
     LaunchedEffect(Unit) {
+        AlertNotifier.ensureChannels(navContextForToast)
         viewModel.snackbar.collect { message ->
             snackbarHostState.showSnackbar(message)
+        }
+    }
+    LaunchedEffect(startupState) {
+        if (startupState == AppStartupState.Ready &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !AlertNotifier.hasNotificationPermission(navContextForToast)
+        ) {
+            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
@@ -344,6 +381,14 @@ private fun NirapodParentApp(
                                     navigateTab(ROUTE_MAP)
                                 },
                                 onUnpairDevice = viewModel::unpairDevice,
+                                unreadAlertCount = unreadAlertCount,
+                                lockUiBusy = lockUiBusy,
+                                onOpenAlerts = {
+                                    showAlertsSheet = true
+                                    viewModel.refreshAlerts()
+                                },
+                                onRequestLockDevice = { device -> pendingLockDevice = device },
+                                onUnlockDevice = viewModel::unlockDevice,
                             )
                         }
                         composable(ROUTE_MAP) {
@@ -381,6 +426,13 @@ private fun NirapodParentApp(
                                 onClearNotifications = viewModel::clearNotifications,
                                 onOpenPairing = viewModel::openPairingSheet,
                                 onShowMessage = { msg -> viewModel.emitMessage(msg) },
+                                usageReport = usageReport,
+                                isLoadingUsage = isLoadingUsage,
+                                usageUnavailable = usageUnavailable,
+                                lockUiBusy = lockUiBusy,
+                                onRefreshUsage = { id -> viewModel.loadUsageReport(id, requestLiveRefresh = true) },
+                                onRequestLockDevice = { device -> pendingLockDevice = device },
+                                onUnlockDevice = viewModel::unlockDevice,
                             )
                         }
                         composable(ROUTE_ACCOUNT) {
@@ -408,6 +460,8 @@ private fun NirapodParentApp(
                                 onToggleNotifyGuard = viewModel::toggleNotifyGuardChange,
                                 onClearCache = viewModel::clearLocalCache,
                                 onSignOut = viewModel::signOut,
+                                pushStatus = pushDeliveryStatus,
+                                onSyncPushToken = viewModel::syncFcmToken,
                             )
                         }
                     }
@@ -418,8 +472,47 @@ private fun NirapodParentApp(
 
     PairingSheet(
         state = pairingState,
+        provisioningInfo = provisioningInfo,
+        isLoadingProvisioning = isLoadingProvisioning,
+        onRefreshProvisioning = viewModel::loadProvisioningInfo,
         onDismiss = viewModel::closePairingSheet,
         onRegenerate = viewModel::generatePairingCode,
         onCopied = { msg -> viewModel.emitMessage(msg) },
     )
+
+    SafetyAlertsSheet(
+        isOpen = showAlertsSheet,
+        alerts = alerts,
+        alertsUnavailable = alertsUnavailable,
+        isLoading = isLoadingAlerts,
+        onRefresh = viewModel::refreshAlerts,
+        onMarkAllRead = viewModel::markAllAlertsRead,
+        onAlertClicked = { alert ->
+            viewModel.markAlertRead(alert.id)
+            if (alert.type == "SAFE_ZONE_EXIT" || alert.type == "SAFE_ZONE_ENTER" || alert.type == "GPS_OFF") {
+                showAlertsSheet = false
+                if (alert.deviceId.isNotBlank()) {
+                    viewModel.selectDevice(alert.deviceId)
+                }
+                navigateTab(ROUTE_MAP)
+            }
+        },
+        onDismiss = { showAlertsSheet = false },
+    )
+
+    pendingLockDevice?.let { target ->
+        LockDeviceSheet(
+            isOpen = true,
+            deviceName = target.name,
+            initialMessage = target.lockMessage.orEmpty(),
+            initialCallback = target.lockCallbackNumber.orEmpty(),
+            isBusy = lockUiBusy,
+            onDismiss = { pendingLockDevice = null },
+            onConfirmLock = { message, callback ->
+                viewModel.lockDevice(target.id, message, callback) {
+                    pendingLockDevice = null
+                }
+            },
+        )
+    }
 }

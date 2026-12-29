@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.child.BuildConfig
 import com.example.child.ChildApplication
+import com.example.child.data.AlertUploadRequest
 import com.example.child.data.AppUpdateDto
 import com.example.child.data.ChildPairingState
 import com.example.child.data.ClaimPairingRequest
@@ -15,13 +16,22 @@ import com.example.child.data.VerifyPinRequest
 import com.example.child.data.VerifyUnlockRequest
 import com.example.child.receiver.BootReceiver
 import com.example.child.service.ChildProtectionService
+import com.example.child.util.DeviceOwnerManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+
+sealed interface ChildStartupState {
+    data object Loading : ChildStartupState
+    data object DeviceOwnerRequired : ChildStartupState
+    data object Unpaired : ChildStartupState
+    data object Paired : ChildStartupState
+}
 
 data class ChildUiFeedback(
     val isBusy: Boolean = false,
@@ -40,14 +50,54 @@ data class ChildUpdateState(
 class ChildViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as ChildApplication
 
+    private val _pairingStateRaw = app.prefs.pairingState
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = null,
+        )
+
+    private val _deviceOwnerActive = MutableStateFlow(DeviceOwnerManager.isDeviceOwner(app))
+    val deviceOwnerActive: StateFlow<Boolean> = _deviceOwnerActive.asStateFlow()
+
     val pairingState: StateFlow<ChildPairingState> = app.prefs.pairingState
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
+            started = SharingStarted.Eagerly,
             initialValue = ChildPairingState(),
         )
 
+    val startupState: StateFlow<ChildStartupState> = combine(
+        _pairingStateRaw,
+        _deviceOwnerActive,
+    ) { state, isOwner ->
+        when {
+            state == null -> ChildStartupState.Loading
+            state.isPaired -> ChildStartupState.Paired
+            !isOwner -> ChildStartupState.DeviceOwnerRequired
+            else -> ChildStartupState.Unpaired
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = ChildStartupState.Loading,
+    )
+
+    private val _ownerCheckMessage = MutableStateFlow<String?>(null)
+    val ownerCheckMessage: StateFlow<String?> = _ownerCheckMessage.asStateFlow()
+
     val isWsConnected: StateFlow<Boolean> = app.signaling.isConnected
+
+    fun refreshDeviceOwnerStatus(showErrorIfMissing: Boolean = false) {
+        val active = DeviceOwnerManager.isDeviceOwner(app)
+        _deviceOwnerActive.value = active
+        if (active) {
+            _ownerCheckMessage.value = null
+            DeviceOwnerManager.applyStrictPolicies(app)
+        } else if (showErrorIfMissing) {
+            _ownerCheckMessage.value = "Device Owner is not active yet. Complete Option 1 (QR) or Option 2 (ADB) and tap again."
+        }
+    }
 
     private val _feedback = MutableStateFlow(ChildUiFeedback())
     val feedback: StateFlow<ChildUiFeedback> = _feedback.asStateFlow()
@@ -115,6 +165,15 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val label = deviceName.trim().ifBlank { Build.MODEL ?: "Child Phone" }
+        val isOwner = DeviceOwnerManager.isDeviceOwner(app)
+        _deviceOwnerActive.value = isOwner
+        if (!isOwner) {
+            _feedback.value = ChildUiFeedback(
+                message = "Device Owner mode is required before pairing this child phone.",
+                isError = true,
+            )
+            return
+        }
 
         viewModelScope.launch {
             _feedback.value = ChildUiFeedback(isBusy = true)
@@ -125,10 +184,12 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
                         name = label,
                         model = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
                         androidVersion = Build.VERSION.RELEASE ?: "7.0+",
+                        deviceOwnerActive = isOwner,
                     ),
                 )
                 if (resp.isSuccessful && resp.body() != null) {
                     val body = resp.body()!!
+                    DeviceOwnerManager.applyStrictPolicies(app)
                     app.prefs.savePairing(
                         vpsUrl = normalized,
                         deviceId = body.deviceId,
@@ -166,10 +227,24 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 val resp = app.apiFactory.service(url).verifyPin(VerifyPinRequest(pin))
                 if (resp.isSuccessful && resp.body()?.valid == true) {
+                    app.prefs.resetFailedPin()
                     _settingsUnlocked.value = true
                     _feedback.value = ChildUiFeedback()
                     _screen.value = "settings"
                 } else {
+                    val fails = app.prefs.incrementFailedPin()
+                    if (fails >= 3) {
+                        runCatching {
+                            app.apiFactory.service(url).postAlert(
+                                AlertUploadRequest(
+                                    type = "WRONG_PIN",
+                                    severity = "CRITICAL",
+                                    title = "Repeated wrong settings PIN",
+                                    message = "$fails incorrect PIN attempts inside Astha Bird.",
+                                ),
+                            )
+                        }
+                    }
                     _feedback.value = ChildUiFeedback(
                         message = "Incorrect PIN. Try again or use an emergency unlock code.",
                         isError = true,

@@ -147,6 +147,42 @@ interface VpsApiService {
         @Query("app") app: String,
         @Query("versionCode") versionCode: Int,
     ): Response<AppUpdateResponse>
+
+    @GET("api/v1/pairing/provisioning-info")
+    suspend fun getProvisioningInfo(): Response<ProvisioningInfoResponse>
+
+    @GET("api/v1/account/push-status")
+    suspend fun getPushStatus(): Response<PushStatusResponse>
+
+    @POST("api/v1/account/push-token")
+    suspend fun registerPushToken(@Body request: PushTokenRequest): Response<SimpleOkResponse>
+
+    @HTTP(method = "DELETE", path = "api/v1/account/push-token", hasBody = true)
+    suspend fun deletePushToken(@Body request: PushTokenRequest): Response<SimpleOkResponse>
+
+    @GET("api/v1/alerts")
+    suspend fun getAlerts(@Query("limit") limit: Int = 50): Response<AlertsResponse>
+
+    @POST("api/v1/alerts/read-all")
+    suspend fun markAllAlertsRead(): Response<UnreadCountResponse>
+
+    @POST("api/v1/alerts/{id}/read")
+    suspend fun markAlertRead(@Path("id") alertId: String): Response<UnreadCountResponse>
+
+    @POST("api/v1/devices/{id}/lock")
+    suspend fun lockDevice(
+        @Path("id") deviceId: String,
+        @Body request: LockDeviceRequest,
+    ): Response<LockDeviceResponse>
+
+    @POST("api/v1/devices/{id}/unlock")
+    suspend fun unlockDevice(@Path("id") deviceId: String): Response<LockDeviceResponse>
+
+    @GET("api/v1/devices/{id}/usage")
+    suspend fun getUsageReport(
+        @Path("id") deviceId: String,
+        @Query("date") date: String? = null,
+    ): Response<UsageReportResponse>
 }
 
 class VpsClientFactory(

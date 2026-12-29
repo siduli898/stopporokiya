@@ -20,6 +20,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -37,7 +42,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.child.receiver.NirapodDeviceAdminReceiver
+import com.example.child.ui.ChildStartupSplashScreen
+import com.example.child.ui.ChildStartupState
 import com.example.child.ui.ChildViewModel
+import com.example.child.ui.DeviceOwnerRequiredScreen
+import com.example.child.ui.LockScreenActivity
 import com.example.child.ui.MinimalHomeScreen
 import com.example.child.ui.PairingScreen
 import com.example.child.ui.PermissionChecklistState
@@ -64,6 +73,8 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
     val app = context.applicationContext as ChildApplication
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    val startupState by viewModel.startupState.collectAsStateWithLifecycle()
+    val ownerCheckMessage by viewModel.ownerCheckMessage.collectAsStateWithLifecycle()
     val pairing by viewModel.pairingState.collectAsStateWithLifecycle()
     val isConnected by viewModel.isWsConnected.collectAsStateWithLifecycle()
     val feedback by viewModel.feedback.collectAsStateWithLifecycle()
@@ -79,14 +90,23 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 perms = checkPermissions(context, app)
+                viewModel.refreshDeviceOwnerStatus(showErrorIfMissing = false)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(pairing.isPaired) {
-        if (pairing.isPaired) viewModel.startProtectionService()
+    LaunchedEffect(pairing.isPaired, pairing.isLocked) {
+        if (pairing.isPaired) {
+            viewModel.startProtectionService()
+            if (pairing.isLocked) {
+                val lockIntent = Intent(context, LockScreenActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+                runCatching { context.startActivity(lockIntent) }
+            }
+        }
     }
 
     val camPermLauncher = rememberLauncherForActivityResult(
@@ -116,7 +136,7 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
         ActivityResultContracts.StartActivityForResult(),
     ) { perms = checkPermissions(context, app) }
 
-    if (screen == "qr_scan") {
+    if (screen == "qr_scan" && startupState == ChildStartupState.Unpaired) {
         QrScannerScreen(
             onQrDecoded = { payload -> viewModel.parseQrAndClaim(payload, pendingDeviceName) },
             onBack = { viewModel.navigate("home") },
@@ -124,21 +144,28 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
         return
     }
 
-    if (!pairing.isPaired) {
-        PairingScreen(
-            feedback = feedback,
-            onSubmitCode = viewModel::claimPairing,
-            onOpenQrScanner = { label ->
-                pendingDeviceName = label.trim().ifBlank { Build.MODEL ?: "Child Phone" }
-                val hasCam = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-                if (hasCam) viewModel.navigate("qr_scan")
-                else qrCamLauncher.launch(Manifest.permission.CAMERA)
-            },
-        )
-        return
-    }
-
-    when {
+    AnimatedContent(
+        targetState = startupState,
+        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+        label = "child_startup_gate",
+    ) { state ->
+        when (state) {
+            ChildStartupState.Loading -> ChildStartupSplashScreen()
+            ChildStartupState.DeviceOwnerRequired -> DeviceOwnerRequiredScreen(
+                statusMessage = ownerCheckMessage,
+                onRecheck = { viewModel.refreshDeviceOwnerStatus(showErrorIfMissing = true) },
+            )
+            ChildStartupState.Unpaired -> PairingScreen(
+                feedback = feedback,
+                onSubmitCode = viewModel::claimPairing,
+                onOpenQrScanner = { label ->
+                    pendingDeviceName = label.trim().ifBlank { Build.MODEL ?: "Child Phone" }
+                    val hasCam = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                    if (hasCam) viewModel.navigate("qr_scan")
+                    else qrCamLauncher.launch(Manifest.permission.CAMERA)
+                },
+            )
+            ChildStartupState.Paired -> when {
         screen == "pin_gate" -> PinGateScreen(
             feedback = feedback,
             onVerifyPin = viewModel::verifyPin,
@@ -225,6 +252,8 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
             perms = perms,
             onOpenProtectedSettings = { viewModel.navigate("pin_gate") },
         )
+            }
+        }
     }
 }
 

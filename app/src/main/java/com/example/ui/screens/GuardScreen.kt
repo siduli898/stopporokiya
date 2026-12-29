@@ -27,13 +27,16 @@ import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Dialpad
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -67,6 +70,7 @@ import com.example.R
 import com.example.core.util.Formatters
 import com.example.data.model.ChildDevice
 import com.example.data.model.ChildNotification
+import com.example.data.model.DailyUsageReport
 import com.example.ui.components.DeviceQuickPickerSheet
 import com.example.ui.components.DeviceSwitcherPill
 import com.example.ui.components.GuardPinKeypadSheet
@@ -90,6 +94,13 @@ fun GuardScreen(
     onClearNotifications: (String) -> Unit,
     onOpenPairing: () -> Unit,
     onShowMessage: (String) -> Unit,
+    usageReport: DailyUsageReport? = null,
+    isLoadingUsage: Boolean = false,
+    usageUnavailable: Boolean = false,
+    lockUiBusy: Boolean = false,
+    onRefreshUsage: (String) -> Unit = {},
+    onRequestLockDevice: (ChildDevice) -> Unit = {},
+    onUnlockDevice: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val haptics = rememberNirapodHaptics()
@@ -240,6 +251,45 @@ fun GuardScreen(
                             )
                         }
                     }
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (device.deviceOwnerActive) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                        } else {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+                        },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (device.deviceOwnerActive) Icons.Rounded.VerifiedUser else Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = if (device.deviceOwnerActive) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                },
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = if (device.deviceOwnerActive) {
+                                    "Device Owner Active"
+                                } else {
+                                    "Device Owner Not Enrolled"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (device.deviceOwnerActive) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                },
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(14.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -269,6 +319,114 @@ fun GuardScreen(
                         )
                     }
                 }
+
+                // Remote Phone Lock Card
+                SoftSurfaceCard(
+                    containerColor = if (device.isLocked) {
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLowest
+                    },
+                    borderColor = if (device.isLocked) {
+                        MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                    },
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (device.isLocked) {
+                                MaterialTheme.colorScheme.errorContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (device.isLocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
+                                    contentDescription = null,
+                                    tint = if (device.isLocked) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (device.isLocked) "Phone Is Locked" else "Remote Phone Lock",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = if (device.isLocked) {
+                                    device.lockMessage ?: "Pinned lock screen is active."
+                                } else {
+                                    "Lock immediately and display a custom message with a Call Parent button."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    if (device.isLocked) {
+                        Button(
+                            onClick = {
+                                haptics.confirm()
+                                onUnlockDevice(device.id)
+                            },
+                            enabled = !lockUiBusy,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("guard_unlock_phone_button"),
+                            shape = MaterialTheme.shapes.medium,
+                        ) {
+                            Icon(Icons.Outlined.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Unlock Phone")
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                haptics.reject()
+                                onRequestLockDevice(device)
+                            },
+                            enabled = !lockUiBusy,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("guard_lock_phone_button"),
+                            shape = MaterialTheme.shapes.medium,
+                        ) {
+                            Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Lock Phone")
+                        }
+                    }
+                }
+
+                // Daily App Usage Report Card
+                DailyAppUsageCard(
+                    report = usageReport,
+                    isLoading = isLoadingUsage,
+                    usageUnavailable = usageUnavailable,
+                    usageAccessGranted = device.usageAccessGranted || (usageReport?.usageAccessGranted == true),
+                    onRefresh = { onRefreshUsage(device.id) },
+                )
 
                 // Child Protection PIN Card (launches custom animated 3x4 keypad sheet)
                 SoftSurfaceCard {

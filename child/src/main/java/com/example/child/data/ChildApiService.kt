@@ -21,6 +21,7 @@ data class ClaimPairingRequest(
     val name: String,
     val model: String,
     val androidVersion: String,
+    val deviceOwnerActive: Boolean = false,
 )
 
 @JsonClass(generateAdapter = true)
@@ -29,6 +30,10 @@ data class PolicyDto(
     val pinConfigured: Boolean = false,
     val pinUpdatedAtMs: Long = 0L,
     val locationIntervalSec: Int = 120,
+    val isLocked: Boolean = false,
+    val lockMessage: String? = null,
+    val lockCallbackNumber: String? = null,
+    val lockedAtMs: Long = 0L,
 )
 
 @JsonClass(generateAdapter = true)
@@ -45,7 +50,37 @@ data class HeartbeatRequest(
     val isCharging: Boolean,
     val signalQuality: String,
     val deviceAdminActive: Boolean,
+    val deviceOwnerActive: Boolean = false,
+    val usageAccessGranted: Boolean = false,
     val isOnline: Boolean = true,
+)
+
+@JsonClass(generateAdapter = true)
+data class AlertUploadRequest(
+    val type: String,
+    val severity: String,
+    val title: String,
+    val message: String,
+    val occurredAtMs: Long = System.currentTimeMillis(),
+)
+
+@JsonClass(generateAdapter = true)
+data class LockAckRequest(val isLocked: Boolean)
+
+@JsonClass(generateAdapter = true)
+data class AppUsageEntryDto(
+    val packageName: String,
+    val appLabel: String,
+    val foregroundMs: Long,
+    val lastUsedAtMs: Long,
+)
+
+@JsonClass(generateAdapter = true)
+data class UsageUploadRequest(
+    val reportDate: String,
+    val totalScreenTimeMs: Long,
+    val usageAccessGranted: Boolean,
+    val entries: List<AppUsageEntryDto>,
 )
 
 @JsonClass(generateAdapter = true)
@@ -116,6 +151,15 @@ interface ChildApiService {
 
     @POST("api/v1/child/notifications")
     suspend fun uploadNotification(@Body request: NotificationUploadRequest): Response<Unit>
+
+    @POST("api/v1/child/alerts")
+    suspend fun postAlert(@Body request: AlertUploadRequest): Response<Unit>
+
+    @POST("api/v1/child/lock-ack")
+    suspend fun sendLockAck(@Body request: LockAckRequest): Response<Unit>
+
+    @POST("api/v1/child/usage")
+    suspend fun uploadUsage(@Body request: UsageUploadRequest): Response<Unit>
 
     @POST("api/v1/child/guard/verify-pin")
     suspend fun verifyPin(@Body request: VerifyPinRequest): Response<VerifyResponse>

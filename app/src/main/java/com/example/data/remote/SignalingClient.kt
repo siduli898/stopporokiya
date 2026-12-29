@@ -34,6 +34,8 @@ sealed class SignalEvent {
         val signalQuality: String,
         val deviceAdminActive: Boolean,
         val timestampMs: Long,
+        val deviceOwnerActive: Boolean = false,
+        val usageAccessGranted: Boolean = false,
     ) : SignalEvent()
     data class LocationUpdate(
         val deviceId: String,
@@ -79,6 +81,30 @@ sealed class SignalEvent {
         val status: String,
         val message: String,
         val occurredAtMs: Long,
+    ) : SignalEvent()
+    data class AlertReceived(
+        val id: String,
+        val deviceId: String,
+        val deviceName: String,
+        val type: String,
+        val severity: String,
+        val title: String,
+        val message: String,
+        val isRead: Boolean,
+        val occurredAtMs: Long,
+    ) : SignalEvent()
+    data class LockStateChanged(
+        val deviceId: String,
+        val isLocked: Boolean,
+        val lockMessage: String?,
+        val lockCallbackNumber: String?,
+        val lockedAtMs: Long,
+    ) : SignalEvent()
+    data class UsageUpdated(
+        val deviceId: String,
+        val reportDate: String,
+        val totalScreenTimeMs: Long,
+        val updatedAtMs: Long,
     ) : SignalEvent()
 }
 
@@ -259,6 +285,15 @@ class SignalingClient(
         )
     }
 
+    fun requestUsageReport(deviceId: String): Boolean {
+        return sendJson(
+            JSONObject().apply {
+                put("type", "usage.request")
+                put("deviceId", deviceId)
+            },
+        )
+    }
+
     private fun parseAndEmit(raw: String) {
         runCatching {
             val json = JSONObject(raw)
@@ -278,6 +313,8 @@ class SignalingClient(
                         signalQuality = json.optString("signalQuality", "Fair"),
                         deviceAdminActive = json.optBoolean("deviceAdminActive", false),
                         timestampMs = json.optLong("timestampMs", System.currentTimeMillis()),
+                        deviceOwnerActive = json.optBoolean("deviceOwnerActive", false),
+                        usageAccessGranted = json.optBoolean("usageAccessGranted", false),
                     ),
                 )
                 "location.update" -> _events.tryEmit(
@@ -351,6 +388,39 @@ class SignalingClient(
                         status = json.optString("status", "unknown"),
                         message = json.optString("message"),
                         occurredAtMs = json.optLong("occurredAtMs", System.currentTimeMillis()),
+                    ),
+                )
+                "alert.new" -> {
+                    val a = json.optJSONObject("alert") ?: json
+                    _events.tryEmit(
+                        SignalEvent.AlertReceived(
+                            id = a.optString("id", System.currentTimeMillis().toString()),
+                            deviceId = a.optString("deviceId"),
+                            deviceName = a.optString("deviceName", "Child Device"),
+                            type = a.optString("type", "INFO"),
+                            severity = a.optString("severity", "INFO"),
+                            title = a.optString("title", "Safety alert"),
+                            message = a.optString("message"),
+                            isRead = a.optBoolean("isRead", false),
+                            occurredAtMs = a.optLong("occurredAtMs", System.currentTimeMillis()),
+                        ),
+                    )
+                }
+                "lock.state" -> _events.tryEmit(
+                    SignalEvent.LockStateChanged(
+                        deviceId = json.optString("deviceId"),
+                        isLocked = json.optBoolean("isLocked", false),
+                        lockMessage = json.optString("lockMessage").takeIf { it.isNotBlank() && it != "null" },
+                        lockCallbackNumber = json.optString("lockCallbackNumber").takeIf { it.isNotBlank() && it != "null" },
+                        lockedAtMs = json.optLong("lockedAtMs", 0L),
+                    ),
+                )
+                "usage.updated" -> _events.tryEmit(
+                    SignalEvent.UsageUpdated(
+                        deviceId = json.optString("deviceId"),
+                        reportDate = json.optString("reportDate"),
+                        totalScreenTimeMs = json.optLong("totalScreenTimeMs", 0L),
+                        updatedAtMs = json.optLong("updatedAtMs", System.currentTimeMillis()),
                     ),
                 )
             }

@@ -37,6 +37,12 @@ data class DeviceEntity(
     val addressLabel: String?,
     val locationUpdatedAt: Long,
     val locationIntervalSec: Int,
+    val deviceOwnerActive: Boolean = false,
+    val usageAccessGranted: Boolean = false,
+    val isLocked: Boolean = false,
+    val lockMessage: String? = null,
+    val lockCallbackNumber: String? = null,
+    val lockedAtMs: Long = 0L,
 ) {
     fun toDomain() = ChildDevice(
         id = id,
@@ -59,6 +65,12 @@ data class DeviceEntity(
         addressLabel = addressLabel,
         locationUpdatedAt = locationUpdatedAt,
         locationIntervalSec = locationIntervalSec,
+        deviceOwnerActive = deviceOwnerActive,
+        usageAccessGranted = usageAccessGranted,
+        isLocked = isLocked,
+        lockMessage = lockMessage,
+        lockCallbackNumber = lockCallbackNumber,
+        lockedAtMs = lockedAtMs,
     )
 
     companion object {
@@ -83,6 +95,12 @@ data class DeviceEntity(
             addressLabel = d.addressLabel,
             locationUpdatedAt = d.locationUpdatedAt,
             locationIntervalSec = d.locationIntervalSec,
+            deviceOwnerActive = d.deviceOwnerActive,
+            usageAccessGranted = d.usageAccessGranted,
+            isLocked = d.isLocked,
+            lockMessage = d.lockMessage,
+            lockCallbackNumber = d.lockCallbackNumber,
+            lockedAtMs = d.lockedAtMs,
         )
     }
 }
@@ -188,7 +206,7 @@ interface ActivityEventDao {
 
 @Database(
     entities = [DeviceEntity::class, LocationPointEntity::class, ActivityEventEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
