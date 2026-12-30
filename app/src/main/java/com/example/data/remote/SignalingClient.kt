@@ -106,6 +106,14 @@ sealed class SignalEvent {
         val totalScreenTimeMs: Long,
         val updatedAtMs: Long,
     ) : SignalEvent()
+    data class CoParentJoined(
+        val deviceId: String,
+        val coParentName: String,
+        val coParentEmail: String,
+    ) : SignalEvent()
+    data class CoParentRevoked(
+        val deviceId: String,
+    ) : SignalEvent()
 }
 
 /** Lightweight OkHttp WebSocket client for VPS signaling, live GPS, and WebRTC negotiation. */
@@ -421,6 +429,18 @@ class SignalingClient(
                         reportDate = json.optString("reportDate"),
                         totalScreenTimeMs = json.optLong("totalScreenTimeMs", 0L),
                         updatedAtMs = json.optLong("updatedAtMs", System.currentTimeMillis()),
+                    ),
+                )
+                "coparent.joined" -> _events.tryEmit(
+                    SignalEvent.CoParentJoined(
+                        deviceId = json.optString("deviceId"),
+                        coParentName = json.optString("coParentName"),
+                        coParentEmail = json.optString("coParentEmail"),
+                    ),
+                )
+                "coparent.revoked" -> _events.tryEmit(
+                    SignalEvent.CoParentRevoked(
+                        deviceId = json.optString("deviceId"),
                     ),
                 )
             }

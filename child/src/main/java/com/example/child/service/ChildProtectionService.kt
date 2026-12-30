@@ -73,11 +73,12 @@ class ChildProtectionService : Service() {
     companion object {
         private const val TAG = "AsthaChildService"
         private const val LEGACY_CHANNEL_ID = "nirapod_child_status"
-        private const val CHANNEL_ID = "astha_child_status"
+        const val STATUS_CHANNEL_ID = "astha_child_status"
         private const val NOTIF_ID = 4201
         private const val RESTART_REQUEST_CODE = 4299
         const val EXTRA_FROM_BACKGROUND = "extra_from_background"
         const val ACTION_STOP_PROTECTION = "com.example.child.ACTION_STOP_PROTECTION"
+        const val ACTION_REFRESH_NOTIFICATION = "com.example.child.ACTION_REFRESH_NOTIFICATION"
 
         @Volatile
         var isRunning: Boolean = false
@@ -107,6 +108,8 @@ class ChildProtectionService : Service() {
     private var lastReportedBatteryLow = false
     private var lastReportedSimHash: String? = null
     private var lastUsageUploadMs = 0L
+    @Volatile
+    private var quietNotificationsMode = false
 
     private val tamperReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent?) {
@@ -174,6 +177,15 @@ class ChildProtectionService : Service() {
             return START_NOT_STICKY
         }
 
+        if (intent?.action == ACTION_REFRESH_NOTIFICATION) {
+            scope.launch {
+                val app = application as ChildApplication
+                quietNotificationsMode = app.prefs.pairingState.first().quietNotifications
+                refreshNotificationNow()
+            }
+            return START_STICKY
+        }
+
         val fromBackground = intent?.getBooleanExtra(EXTRA_FROM_BACKGROUND, false) == true
         if (fromBackground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             startedLocationOnlyFromBackground = true
@@ -200,6 +212,8 @@ class ChildProtectionService : Service() {
                 return@launch
             }
             currentIntervalSec = state.locationIntervalSec
+            quietNotificationsMode = state.quietNotifications
+            refreshNotificationNow()
             app.signaling.connect(state.vpsUrl, token)
             registerLocationUpdates(state.locationIntervalSec)
             if (state.isLocked) {
@@ -881,25 +895,54 @@ class ChildProtectionService : Service() {
             val nm = getSystemService(NotificationManager::class.java)
             runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
             val channel = NotificationChannel(
-                CHANNEL_ID,
+                STATUS_CHANNEL_ID,
                 getString(R.string.notification_channel_name),
                 NotificationManager.IMPORTANCE_MIN,
             ).apply {
                 setShowBadge(false)
                 setSound(null, null)
                 enableVibration(false)
+                lockscreenVisibility = Notification.VISIBILITY_SECRET
             }
             nm.createNotificationChannel(channel)
         }
     }
 
+    private fun refreshNotificationNow() {
+        if (!isForegroundStarted) return
+        runCatching {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.notify(NOTIF_ID, buildNotification())
+        }
+    }
+
     private fun buildNotification(): Notification {
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_lock)
-            .setContentTitle(getString(R.string.notification_active_title))
-            .setContentText(getString(R.string.notification_active_body))
+        val quiet = quietNotificationsMode
+        return NotificationCompat.Builder(this, STATUS_CHANNEL_ID)
+            .setSmallIcon(
+                if (quiet) android.R.drawable.stat_notify_sync_noanim
+                else android.R.drawable.ic_lock_idle_lock,
+            )
+            .setContentTitle(
+                getString(
+                    if (quiet) R.string.notification_quiet_title
+                    else R.string.notification_active_title,
+                ),
+            )
+            .setContentText(
+                getString(
+                    if (quiet) R.string.notification_quiet_body
+                    else R.string.notification_active_body,
+                ),
+            )
             .setOngoing(true)
             .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(!quiet)
+            .setVisibility(
+                if (quiet) NotificationCompat.VISIBILITY_SECRET
+                else NotificationCompat.VISIBILITY_PRIVATE,
+            )
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .build()

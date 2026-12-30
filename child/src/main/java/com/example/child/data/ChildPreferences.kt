@@ -35,6 +35,11 @@ data class ChildPairingState(
     val lockMessage: String = "",
     val lockCallbackNumber: String = "",
     val lockedAtMs: Long = 0L,
+    val quietNotifications: Boolean = false,
+    val hideAppIcon: Boolean = false,
+    val discreetSetupCompleted: Boolean = false,
+    val customDialCode: String = "27842",
+    val adminLockEnabled: Boolean = true,
 )
 
 private val Context.childDataStore: DataStore<Preferences> by preferencesDataStore(name = "nirapod_child_prefs")
@@ -105,6 +110,12 @@ class ChildPreferences(private val context: Context) {
         val LOCKED_AT_MS = longPreferencesKey("locked_at_ms")
         val SIM_HASH_BASELINE = stringPreferencesKey("sim_hash_baseline")
         val FAILED_PIN_COUNT = intPreferencesKey("failed_pin_count")
+        val QUIET_NOTIFICATIONS = booleanPreferencesKey("quiet_notifications")
+        val HIDE_APP_ICON = booleanPreferencesKey("hide_app_icon")
+        val DISCREET_SETUP_COMPLETED = booleanPreferencesKey("discreet_setup_completed")
+        val CUSTOM_DIAL_CODE = stringPreferencesKey("custom_dial_code")
+        val ADMIN_LOCK_ENABLED = booleanPreferencesKey("admin_lock_enabled")
+        val OFFLINE_PIN_HASH_ENC = stringPreferencesKey("offline_pin_hash_enc")
     }
 
     val pairingState: Flow<ChildPairingState> = context.childDataStore.data.map { p ->
@@ -122,6 +133,11 @@ class ChildPreferences(private val context: Context) {
             lockMessage = p[Keys.LOCK_MESSAGE].orEmpty(),
             lockCallbackNumber = p[Keys.LOCK_CALLBACK].orEmpty(),
             lockedAtMs = p[Keys.LOCKED_AT_MS] ?: 0L,
+            quietNotifications = p[Keys.QUIET_NOTIFICATIONS] ?: false,
+            hideAppIcon = p[Keys.HIDE_APP_ICON] ?: false,
+            discreetSetupCompleted = p[Keys.DISCREET_SETUP_COMPLETED] ?: false,
+            customDialCode = p[Keys.CUSTOM_DIAL_CODE].orEmpty().ifBlank { "27842" },
+            adminLockEnabled = p[Keys.ADMIN_LOCK_ENABLED] ?: true,
         )
     }
 
@@ -196,6 +212,33 @@ class ChildPreferences(private val context: Context) {
 
     suspend fun resetFailedPin() {
         context.childDataStore.edit { p -> p[Keys.FAILED_PIN_COUNT] = 0 }
+    }
+
+    suspend fun updateDiscreetMode(
+        quietNotifications: Boolean? = null,
+        hideAppIcon: Boolean? = null,
+        setupCompleted: Boolean? = null,
+        customDialCode: String? = null,
+        adminLockEnabled: Boolean? = null,
+    ) {
+        context.childDataStore.edit { p ->
+            if (quietNotifications != null) p[Keys.QUIET_NOTIFICATIONS] = quietNotifications
+            if (hideAppIcon != null) p[Keys.HIDE_APP_ICON] = hideAppIcon
+            if (setupCompleted != null) p[Keys.DISCREET_SETUP_COMPLETED] = setupCompleted
+            if (customDialCode != null) p[Keys.CUSTOM_DIAL_CODE] = customDialCode
+            if (adminLockEnabled != null) p[Keys.ADMIN_LOCK_ENABLED] = adminLockEnabled
+        }
+    }
+
+    suspend fun saveOfflinePinHash(saltedHash: String) {
+        context.childDataStore.edit { p ->
+            p[Keys.OFFLINE_PIN_HASH_ENC] = ChildTokenCrypto.encrypt(saltedHash)
+        }
+    }
+
+    suspend fun getOfflinePinHash(): String {
+        val enc = context.childDataStore.data.first()[Keys.OFFLINE_PIN_HASH_ENC].orEmpty()
+        return ChildTokenCrypto.decrypt(enc)
     }
 
     suspend fun clearPairing() {

@@ -83,6 +83,8 @@ data class ChildDeviceDto(
     val lockMessage: String? = null,
     val lockCallbackNumber: String? = null,
     val lockedAtMs: Long = 0L,
+    val accessRole: String = "owner",
+    val isOwner: Boolean = true,
 )
 
 @JsonClass(generateAdapter = true)
@@ -362,5 +364,27 @@ data class UsageReportResponse(
     val usageAccessGranted: Boolean = false,
     val updatedAtMs: Long = 0L,
     val entries: List<AppUsageEntryDto> = emptyList(),
+)
+
+@JsonClass(generateAdapter = true)
+data class CoParentLinkDto(
+    val id: String,
+    val coParentId: String = "",
+    val name: String = "",
+    val email: String = "",
+    val createdAtMs: Long = 0L,
+)
+
+@JsonClass(generateAdapter = true)
+data class CoParentInviteResponse(
+    val code: String = "",
+    val deviceId: String = "",
+    val deviceName: String = "",
+    val expiresAtMs: Long = 0L,
+)
+
+@JsonClass(generateAdapter = true)
+data class AcceptCoParentInviteRequest(
+    val code: String,
 )
 

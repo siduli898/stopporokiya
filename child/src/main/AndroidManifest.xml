@@ -43,12 +43,34 @@
             android:name=".MainActivity"
             android:exported="true"
             android:windowSoftInputMode="adjustResize"
-            android:theme="@style/Theme.NirapodChild">
+            android:theme="@style/Theme.NirapodChild" />
+
+        <!-- Toggleable home-screen launcher alias for optional Discreet Mode -->
+        <activity-alias
+            android:name=".LauncherAlias"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+
+        <!-- Reopen Astha Bird via dialer code *#*#27842#*#* (ASTHA) when icon is hidden -->
+        <receiver
+            android:name=".receiver.SecretCodeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.provider.Telephony.SECRET_CODE" />
+                <data
+                    android:host="27842"
+                    android:scheme="android_secret_code" />
+            </intent-filter>
+        </receiver>
 
         <!-- Persistent Remote Phone Lock Screen (pinned when Device Owner is active) -->
         <activity
@@ -58,6 +80,15 @@
             android:launchMode="singleTask"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.NirapodChild" />
+
+        <!-- Full-screen Admin PIN Lock overlay for Settings uninstall/disable/clear-data protection -->
+        <activity
+            android:name=".ui.AdminLockActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.NirapodChild" />
 
@@ -84,6 +115,20 @@
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
+        </service>
+
+        <!-- Admin PIN Lock & custom secret dial code Accessibility Service (requires parent opt-in) -->
+        <service
+            android:name=".service.AdminGuardAccessibilityService"
+            android:exported="true"
+            android:label="@string/admin_guard_accessibility_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/admin_guard_accessibility" />
         </service>
 
         <!-- Anti-Uninstall Device Admin Receiver -->

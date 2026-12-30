@@ -108,6 +108,7 @@ data class PermissionChecklistState(
     val notificationListenerEnabled: Boolean = false,
     val deviceAdminActive: Boolean = false,
     val deviceOwnerActive: Boolean = false,
+    val adminGuardAccessibilityEnabled: Boolean = false,
     val batteryExempt: Boolean = false,
     val autoRevokeDisabled: Boolean = true,
     val screenShareAuthorized: Boolean = false,
@@ -476,6 +477,7 @@ fun MinimalHomeScreen(
                 )
                 SummaryLine("Anti-Uninstall Guard", if (perms.deviceAdminActive) "Active" else "Needs setup")
                 SummaryLine("Permissions Locked On", if (perms.autoRevokeDisabled) "Active" else "Turn off auto-reset")
+                SummaryLine("App Icon", if (pairing.hideAppIcon) "Hidden" else "Visible")
                 SummaryLine("GPS Interval", formatIntervalLabel(pairing.locationIntervalSec))
             }
 
@@ -780,6 +782,13 @@ fun ProtectedSettingsScreen(
     onCheckForUpdates: () -> Unit,
     onDismissUpdateDialog: () -> Unit,
     onOpenOwnerGuide: () -> Unit = {},
+    appIconHidden: Boolean = false,
+    onToggleQuietNotifications: (Boolean) -> Unit = {},
+    onToggleHideAppIcon: (Boolean) -> Unit = {},
+    onSaveCustomDialCode: (String) -> Unit = {},
+    onToggleAdminLock: (Boolean) -> Unit = {},
+    onOpenAdminGuardAccessibility: () -> Unit = {},
+    onOpenDiscreetWizard: () -> Unit = {},
     onUnpair: () -> Unit,
     onLockBack: () -> Unit,
 ) {
@@ -906,6 +915,22 @@ fun ProtectedSettingsScreen(
                 },
             )
             ChecklistRow(
+                icon = Icons.Outlined.Lock,
+                title = "Admin PIN Lock (Settings Guard)",
+                subtitle = if (perms.adminGuardAccessibilityEnabled) {
+                    "Active — requires Parent PIN to uninstall, disable, or clear data in Settings, and enables custom dial code."
+                } else {
+                    "Turn on in Accessibility to PIN-lock Uninstall / Clear Data / Disable in Settings and unlock custom secret dial code."
+                },
+                granted = perms.adminGuardAccessibilityEnabled,
+                actionLabel = "Setup",
+                testTag = "child_perm_admin_guard_row",
+                onClick = {
+                    haptics.tap()
+                    onOpenAdminGuardAccessibility()
+                },
+            )
+            ChecklistRow(
                 icon = Icons.Outlined.BatterySaver,
                 title = "Battery Optimization Exemption",
                 subtitle = "Keeps protection active reliably in the background.",
@@ -948,6 +973,20 @@ fun ProtectedSettingsScreen(
                     haptics.tap()
                     onRequestScreenCapture()
                 },
+            )
+
+            DiscreetModeSettingsCard(
+                quietNotifications = pairing.quietNotifications,
+                appIconHidden = appIconHidden,
+                customDialCode = pairing.customDialCode,
+                adminLockEnabled = pairing.adminLockEnabled,
+                adminGuardServiceActive = perms.adminGuardAccessibilityEnabled,
+                onToggleQuietNotifications = onToggleQuietNotifications,
+                onToggleHideAppIcon = onToggleHideAppIcon,
+                onSaveCustomDialCode = onSaveCustomDialCode,
+                onToggleAdminLock = onToggleAdminLock,
+                onOpenAdminGuardAccessibility = onOpenAdminGuardAccessibility,
+                onOpenWizard = onOpenDiscreetWizard,
             )
 
             ChildCard {

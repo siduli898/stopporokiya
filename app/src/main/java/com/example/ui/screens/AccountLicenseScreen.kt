@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.LockReset
 import androidx.compose.material.icons.outlined.NotificationsActive
@@ -77,6 +78,7 @@ import com.example.ui.components.rememberNirapodHaptics
 import com.example.ui.theme.TabularNumericStyle
 import com.example.ui.theme.ambientSageBackdrop
 import com.example.ui.viewmodel.AccountSecurityUiState
+import com.example.ui.viewmodel.CoParentUiState
 import com.example.ui.viewmodel.LicenseUiState
 import com.example.ui.viewmodel.UpdateUiState
 
@@ -107,6 +109,9 @@ fun AccountLicenseScreen(
     onSignOut: () -> Unit,
     pushStatus: PushDeliveryStatus = PushDeliveryStatus(),
     onSyncPushToken: () -> Unit = {},
+    coParentState: CoParentUiState = CoParentUiState(),
+    onAcceptCoParentInvite: (String, () -> Unit) -> Unit = { _, _ -> },
+    onClearCoParentFeedback: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val haptics = rememberNirapodHaptics()
@@ -114,6 +119,7 @@ fun AccountLicenseScreen(
     var showEditNameDialog by remember { mutableStateOf(false) }
     var showChangePasswordDialog by remember { mutableStateOf(false) }
     var showDeleteAccountDialog by remember { mutableStateOf(false) }
+    var showJoinCoParentDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         onLoadSessions()
@@ -236,6 +242,47 @@ fun AccountLicenseScreen(
                         Icon(Icons.Outlined.LockReset, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Password", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+
+            // Join Shared Child (Co-Parent Access)
+            SoftSurfaceCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.GroupAdd,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Join Shared Child",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Monitor a child device shared by another parent using a 6-character code.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            haptics.tap()
+                            onClearCoParentFeedback()
+                            showJoinCoParentDialog = true
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("open_join_coparent_button"),
+                        shape = MaterialTheme.shapes.medium,
+                    ) {
+                        Text("Enter Code", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -852,6 +899,19 @@ fun AccountLicenseScreen(
             onDismiss = { showDeleteAccountDialog = false },
             onConfirmDelete = { pwd ->
                 onDeleteAccount(pwd) { showDeleteAccountDialog = false }
+            },
+        )
+    }
+
+    if (showJoinCoParentDialog) {
+        JoinSharedChildDialog(
+            state = coParentState,
+            onDismiss = {
+                showJoinCoParentDialog = false
+                onClearCoParentFeedback()
+            },
+            onAcceptCode = { code ->
+                onAcceptCoParentInvite(code) { showJoinCoParentDialog = false }
             },
         )
     }

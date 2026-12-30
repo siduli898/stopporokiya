@@ -13,6 +13,23 @@ import kotlinx.coroutines.launch
 
 class NirapodDeviceAdminReceiver : DeviceAdminReceiver() {
     override fun onDisableRequested(context: Context, intent: Intent): CharSequence {
+        if (!com.example.child.util.AdminUnlockSession.isTemporarilyUnlocked()) {
+            runCatching {
+                val lockIntent = Intent(context, com.example.child.ui.AdminLockActivity::class.java).apply {
+                    putExtra(
+                        com.example.child.ui.AdminLockActivity.EXTRA_REASON,
+                        "Deactivating Astha Anti-Uninstall Guard requires the Parent PIN.",
+                    )
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS,
+                    )
+                }
+                context.startActivity(lockIntent)
+            }
+        }
         return "Disabling Astha Anti-Uninstall Guard requires your parent PIN inside the Astha Bird app."
     }
 

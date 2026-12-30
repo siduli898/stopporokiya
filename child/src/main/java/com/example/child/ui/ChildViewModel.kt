@@ -16,7 +16,9 @@ import com.example.child.data.VerifyPinRequest
 import com.example.child.data.VerifyUnlockRequest
 import com.example.child.receiver.BootReceiver
 import com.example.child.service.ChildProtectionService
+import com.example.child.util.AdminUnlockSession
 import com.example.child.util.DeviceOwnerManager
+import com.example.child.util.DiscreetModeHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -58,6 +60,9 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _deviceOwnerActive = MutableStateFlow(DeviceOwnerManager.isDeviceOwner(app))
     val deviceOwnerActive: StateFlow<Boolean> = _deviceOwnerActive.asStateFlow()
+
+    private val _appIconHidden = MutableStateFlow(DiscreetModeHelper.isAppIconHidden(app))
+    val appIconHidden: StateFlow<Boolean> = _appIconHidden.asStateFlow()
 
     val pairingState: StateFlow<ChildPairingState> = app.prefs.pairingState
         .stateIn(
@@ -106,8 +111,81 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
     private val _settingsUnlocked = MutableStateFlow(false)
     val settingsUnlocked: StateFlow<Boolean> = _settingsUnlocked.asStateFlow()
 
-    private val _screen = MutableStateFlow("home") // home | pin_gate | settings | qr_scan
+    private val _screen = MutableStateFlow("home") // home | pin_gate | settings | qr_scan | owner_guide | discreet_setup
     val screen: StateFlow<String> = _screen.asStateFlow()
+
+    fun refreshAppIconStatus() {
+        _appIconHidden.value = DiscreetModeHelper.isAppIconHidden(app)
+    }
+
+    fun setQuietNotifications(enabled: Boolean) {
+        viewModelScope.launch {
+            app.prefs.updateDiscreetMode(quietNotifications = enabled)
+            if (ChildProtectionService.isRunning) {
+                val intent = Intent(app, ChildProtectionService::class.java).apply {
+                    action = ChildProtectionService.ACTION_REFRESH_NOTIFICATION
+                }
+                runCatching { app.startService(intent) }
+            }
+        }
+    }
+
+    fun setHideAppIcon(hidden: Boolean) {
+        val applied = DiscreetModeHelper.setAppIconHidden(app, hidden)
+        if (applied) {
+            _appIconHidden.value = hidden
+            viewModelScope.launch {
+                app.prefs.updateDiscreetMode(hideAppIcon = hidden)
+            }
+        }
+    }
+
+    fun setCustomDialCode(rawDigits: String) {
+        val clean = DiscreetModeHelper.sanitizeDialCode(rawDigits)
+        if (!DiscreetModeHelper.isValidDialCode(clean)) {
+            _feedback.value = ChildUiFeedback(
+                message = "Enter 4 to 8 digits for your custom secret dial code.",
+                isError = true,
+            )
+            return
+        }
+        viewModelScope.launch {
+            app.prefs.updateDiscreetMode(customDialCode = clean)
+            _feedback.value = ChildUiFeedback(
+                message = "Custom dial code saved: ${DiscreetModeHelper.formatDialCode(clean)}",
+                isError = false,
+            )
+        }
+    }
+
+    fun setAdminLockEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            app.prefs.updateDiscreetMode(adminLockEnabled = enabled)
+        }
+    }
+
+    fun completeDiscreetSetup(hideIcon: Boolean) {
+        val applied = DiscreetModeHelper.setAppIconHidden(app, hideIcon)
+        if (applied) {
+            _appIconHidden.value = hideIcon
+        }
+        viewModelScope.launch {
+            val activeCode = DiscreetModeHelper.formatDialCode(pairingState.value.customDialCode)
+            app.prefs.updateDiscreetMode(
+                hideAppIcon = if (applied) hideIcon else null,
+                setupCompleted = true,
+            )
+            _screen.value = if (_settingsUnlocked.value) "settings" else "home"
+            _feedback.value = if (hideIcon && applied) {
+                ChildUiFeedback(
+                    message = "Icon hidden. Dial $activeCode or open Settings → Apps to reopen.",
+                    isError = false,
+                )
+            } else {
+                ChildUiFeedback()
+            }
+        }
+    }
 
     fun navigate(target: String) {
         _feedback.value = ChildUiFeedback()
@@ -115,6 +193,7 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun lockAndGoHome() {
+        AdminUnlockSession.lockNow()
         _settingsUnlocked.value = false
         _feedback.value = ChildUiFeedback()
         _screen.value = "home"
@@ -197,6 +276,7 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
                         intervalSec = body.policy?.locationIntervalSec ?: 120,
                     )
                     startProtectionService()
+                    _screen.value = "discreet_setup"
                     _feedback.value = ChildUiFeedback(message = "Paired successfully!", isError = false)
                 } else {
                     _feedback.value = ChildUiFeedback(
@@ -225,6 +305,8 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
                 val resp = app.apiFactory.service(url).verifyPin(VerifyPinRequest(pin))
                 if (resp.isSuccessful && resp.body()?.valid == true) {
                     app.prefs.resetFailedPin()
+                    app.prefs.saveOfflinePinHash(AdminUnlockSession.hashPinForOfflineCache(pin))
+                    AdminUnlockSession.grantGracePeriod(2L * 60L * 1000L)
                     _settingsUnlocked.value = true
                     _feedback.value = ChildUiFeedback()
                     _screen.value = "settings"
@@ -265,6 +347,7 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 val resp = app.apiFactory.service(url).verifyUnlock(VerifyUnlockRequest(clean))
                 if (resp.isSuccessful && resp.body()?.valid == true) {
+                    AdminUnlockSession.grantGracePeriod(2L * 60L * 1000L)
                     _settingsUnlocked.value = true
                     _feedback.value = ChildUiFeedback(message = "Emergency unlock accepted.", isError = false)
                     _screen.value = "settings"
@@ -358,6 +441,8 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
     fun unpairLocally() {
         viewModelScope.launch {
             app.mediaProjectionData = null
+            DiscreetModeHelper.setAppIconHidden(app, false)
+            _appIconHidden.value = false
             BootReceiver.cancelWatchdog(app)
             val stopIntent = Intent(app, ChildProtectionService::class.java).apply {
                 action = ChildProtectionService.ACTION_STOP_PROTECTION

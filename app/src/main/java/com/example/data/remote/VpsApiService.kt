@@ -183,6 +183,24 @@ interface VpsApiService {
         @Path("id") deviceId: String,
         @Query("date") date: String? = null,
     ): Response<UsageReportResponse>
+
+    @GET("api/v1/devices/{id}/co-parents")
+    suspend fun getCoParents(@Path("id") deviceId: String): Response<List<CoParentLinkDto>>
+
+    @POST("api/v1/devices/{id}/co-parents/invite")
+    suspend fun createCoParentInvite(@Path("id") deviceId: String): Response<CoParentInviteResponse>
+
+    @DELETE("api/v1/devices/{id}/co-parents/{linkId}")
+    suspend fun revokeCoParent(
+        @Path("id") deviceId: String,
+        @Path("linkId") linkId: String,
+    ): Response<Unit>
+
+    @POST("api/v1/co-parents/accept")
+    suspend fun acceptCoParentInvite(@Body request: AcceptCoParentInviteRequest): Response<ChildDeviceDto>
+
+    @DELETE("api/v1/co-parents/leave/{deviceId}")
+    suspend fun leaveSharedDevice(@Path("deviceId") deviceId: String): Response<Unit>
 }
 
 class VpsClientFactory(

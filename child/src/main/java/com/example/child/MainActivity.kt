@@ -46,6 +46,7 @@ import com.example.child.ui.ChildStartupSplashScreen
 import com.example.child.ui.ChildStartupState
 import com.example.child.ui.ChildViewModel
 import com.example.child.ui.DeviceOwnerGuideScreen
+import com.example.child.ui.DiscreetSetupWizardScreen
 import com.example.child.ui.LockScreenActivity
 import com.example.child.ui.MinimalHomeScreen
 import com.example.child.ui.PairingScreen
@@ -77,6 +78,7 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
     val startupState by viewModel.startupState.collectAsStateWithLifecycle()
     val ownerCheckMessage by viewModel.ownerCheckMessage.collectAsStateWithLifecycle()
     val deviceOwnerActive by viewModel.deviceOwnerActive.collectAsStateWithLifecycle()
+    val appIconHidden by viewModel.appIconHidden.collectAsStateWithLifecycle()
     val pairing by viewModel.pairingState.collectAsStateWithLifecycle()
     val isConnected by viewModel.isWsConnected.collectAsStateWithLifecycle()
     val feedback by viewModel.feedback.collectAsStateWithLifecycle()
@@ -93,6 +95,7 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
             if (event == Lifecycle.Event.ON_RESUME) {
                 perms = checkPermissions(context, app)
                 viewModel.refreshDeviceOwnerStatus(showErrorIfMissing = false)
+                viewModel.refreshAppIconStatus()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -157,6 +160,23 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
             onRecheck = { viewModel.refreshDeviceOwnerStatus(showErrorIfMissing = true) },
             onBack = {
                 viewModel.navigate(if (startupState == ChildStartupState.Paired && unlocked) "settings" else "home")
+            },
+        )
+        return
+    }
+
+    if (screen == "discreet_setup" && startupState == ChildStartupState.Paired) {
+        DiscreetSetupWizardScreen(
+            quietNotifications = pairing.quietNotifications,
+            hideAppIcon = appIconHidden,
+            customDialCode = pairing.customDialCode,
+            adminGuardServiceActive = perms.adminGuardAccessibilityEnabled,
+            onToggleQuietNotifications = viewModel::setQuietNotifications,
+            onSaveCustomDialCode = viewModel::setCustomDialCode,
+            onOpenAdminGuardAccessibility = { com.example.child.util.DiscreetModeHelper.openAccessibilitySettings(context) },
+            onFinish = viewModel::completeDiscreetSetup,
+            onBack = {
+                viewModel.navigate(if (unlocked) "settings" else "home")
             },
         )
         return
@@ -260,6 +280,13 @@ private fun NirapodChildRoot(viewModel: ChildViewModel = viewModel()) {
             onCheckForUpdates = viewModel::checkForUpdates,
             onDismissUpdateDialog = viewModel::dismissUpdateDialog,
             onOpenOwnerGuide = { viewModel.navigate("owner_guide") },
+            appIconHidden = appIconHidden,
+            onToggleQuietNotifications = viewModel::setQuietNotifications,
+            onToggleHideAppIcon = viewModel::setHideAppIcon,
+            onSaveCustomDialCode = viewModel::setCustomDialCode,
+            onToggleAdminLock = viewModel::setAdminLockEnabled,
+            onOpenAdminGuardAccessibility = { com.example.child.util.DiscreetModeHelper.openAccessibilitySettings(context) },
+            onOpenDiscreetWizard = { viewModel.navigate("discreet_setup") },
             onUnpair = viewModel::unpairLocally,
             onLockBack = viewModel::lockAndGoHome,
         )
@@ -309,6 +336,7 @@ private fun checkPermissions(context: Context, app: ChildApplication): Permissio
     val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     val adminActive = dpm.isAdminActive(ComponentName(context, NirapodDeviceAdminReceiver::class.java))
     val ownerActive = DeviceOwnerManager.isDeviceOwner(context)
+    val adminGuardA11y = com.example.child.util.DiscreetModeHelper.isAdminGuardAccessibilityEnabled(context)
     val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
     val batteryExempt = pm.isIgnoringBatteryOptimizations(context.packageName)
     return PermissionChecklistState(
@@ -320,6 +348,7 @@ private fun checkPermissions(context: Context, app: ChildApplication): Permissio
         notificationListenerEnabled = notifEnabled,
         deviceAdminActive = adminActive,
         deviceOwnerActive = ownerActive,
+        adminGuardAccessibilityEnabled = adminGuardA11y,
         batteryExempt = batteryExempt,
         autoRevokeDisabled = autoRevokeDisabled,
         screenShareAuthorized = app.mediaProjectionData != null,

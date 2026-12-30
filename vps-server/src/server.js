@@ -117,6 +117,50 @@ function sendToParent(userId, payload) {
   return delivered;
 }
 
+function getAccessibleDevice(deviceId, userId) {
+  const owned = db.prepare('SELECT * FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, userId);
+  if (owned) return { device: owned, role: 'owner' };
+  const shared = db.prepare(`
+    SELECT d.*
+    FROM devices d
+    INNER JOIN co_parent_links l ON l.device_id = d.id
+    WHERE d.id = ? AND l.co_parent_id = ? AND l.status = 'active'
+    LIMIT 1
+  `).get(deviceId, userId);
+  if (shared) return { device: shared, role: 'co_parent' };
+  return null;
+}
+
+function getDeviceParentIds(deviceId, ownerParentId) {
+  const ids = new Set();
+  if (ownerParentId) ids.add(ownerParentId);
+  const rows = db.prepare(`
+    SELECT co_parent_id FROM co_parent_links
+    WHERE device_id = ? AND status = 'active'
+  `).all(deviceId);
+  for (const r of rows) ids.add(r.co_parent_id);
+  return [...ids];
+}
+
+function sendToDeviceParents(deviceId, ownerParentId, payload) {
+  const recipients = getDeviceParentIds(deviceId, ownerParentId);
+  let delivered = false;
+  for (const uid of recipients) {
+    if (sendToParent(uid, payload)) delivered = true;
+  }
+  return delivered;
+}
+
+function generateCoParentInviteCode() {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.randomBytes(6);
+  let code = '';
+  for (let i = 0; i < 6; i += 1) {
+    code += alphabet[bytes[i] % alphabet.length];
+  }
+  return code;
+}
+
 function sendToChild(deviceId, payload) {
   const sock = childSockets.get(deviceId);
   if (!sock || sock.readyState !== 1) return false;
@@ -383,10 +427,14 @@ function createAndBroadcastAlert({
     occurredAtMs,
   };
 
-  sendToParent(parentId, { type: 'alert.new', alert: dto });
+  sendToDeviceParents(deviceId, parentId, { type: 'alert.new', alert: dto });
 
-  // Fire-and-forget FCM push when configured
-  const tokenRows = db.prepare('SELECT token FROM push_tokens WHERE user_id = ?').all(parentId);
+  // Fire-and-forget FCM push when configured (fans out to owner + active co-parents)
+  const recipientIds = getDeviceParentIds(deviceId, parentId);
+  const placeholders = recipientIds.map(() => '?').join(',');
+  const tokenRows = recipientIds.length > 0
+    ? db.prepare(`SELECT token FROM push_tokens WHERE user_id IN (${placeholders})`).all(...recipientIds)
+    : [];
   if (tokenRows.length > 0 && isFcmConfigured()) {
     const tokens = tokenRows.map((r) => r.token);
     sendFcmPushToTokens({
@@ -427,7 +475,7 @@ function evaluateSafeZones(deviceId, parentId, lat, lng, occurredAtMs) {
         .run(nextState, occurredAtMs, zone.id);
       if (prevState === 'inside' || prevState === 'outside' || nextState === 'outside') {
         const isExit = nextState === 'outside';
-        sendToParent(parentId, {
+        sendToDeviceParents(deviceId, parentId, {
           type: 'geofence.alert',
           zoneId: zone.id,
           zoneName: zone.name,
@@ -1074,8 +1122,164 @@ fastify.delete('/api/v1/account', async (request, reply) => {
 fastify.get('/api/v1/devices', async (request, reply) => {
   const auth = requireParent(request, reply);
   if (!auth) return;
-  const rows = db.prepare('SELECT * FROM devices WHERE parent_id = ? ORDER BY last_seen_at_ms DESC').all(auth.userRow.id);
-  return reply.send(rows.map(buildDeviceDto));
+  const owned = db.prepare('SELECT * FROM devices WHERE parent_id = ? ORDER BY last_seen_at_ms DESC')
+    .all(auth.userRow.id)
+    .map((row) => buildDeviceDto(row, 'owner'));
+  const shared = db.prepare(`
+    SELECT d.*
+    FROM devices d
+    INNER JOIN co_parent_links l ON l.device_id = d.id
+    WHERE l.co_parent_id = ? AND l.status = 'active'
+    ORDER BY d.last_seen_at_ms DESC
+  `).all(auth.userRow.id)
+    .map((row) => buildDeviceDto(row, 'co_parent'));
+  return reply.send([...owned, ...shared]);
+});
+
+// ---------------------------------------------------------------------------
+// Co-Parent Monitoring (Invite / Accept / List / Revoke / Leave)
+// ---------------------------------------------------------------------------
+fastify.get('/api/v1/devices/:id/co-parents', async (request, reply) => {
+  const auth = requireParent(request, reply);
+  if (!auth) return;
+  const deviceId = String(request.params.id || '');
+  const device = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?')
+    .get(deviceId, auth.userRow.id);
+  if (!device) {
+    return reply.code(404).send({ error: 'not_found', message: 'Device not found or owner access required.' });
+  }
+  const rows = db.prepare(`
+    SELECT l.id, l.co_parent_id, l.created_at_ms, u.name, u.email
+    FROM co_parent_links l
+    INNER JOIN users u ON u.id = l.co_parent_id
+    WHERE l.device_id = ? AND l.owner_parent_id = ? AND l.status = 'active'
+    ORDER BY l.created_at_ms DESC
+  `).all(deviceId, auth.userRow.id);
+  return reply.send(rows.map((r) => ({
+    id: r.id,
+    coParentId: r.co_parent_id,
+    name: r.name,
+    email: r.email,
+    createdAtMs: r.created_at_ms,
+  })));
+});
+
+fastify.post('/api/v1/devices/:id/co-parents/invite', async (request, reply) => {
+  const auth = requireEntitledParent(request, reply);
+  if (!auth) return;
+  const deviceId = String(request.params.id || '');
+  const device = db.prepare('SELECT id, name FROM devices WHERE id = ? AND parent_id = ?')
+    .get(deviceId, auth.userRow.id);
+  if (!device) {
+    return reply.code(404).send({ error: 'not_found', message: 'Device not found or owner access required.' });
+  }
+  const existingCount = db.prepare(
+    "SELECT COUNT(*) AS cnt FROM co_parent_links WHERE device_id = ? AND status = 'active'",
+  ).get(deviceId).cnt;
+  if (existingCount >= 5) {
+    return reply.code(403).send({
+      error: 'coparent_limit',
+      message: 'Maximum 5 co-parents can monitor one child device.',
+    });
+  }
+
+  const nowMs = Date.now();
+  const expiresAtMs = nowMs + 15 * 60_000;
+  db.prepare('DELETE FROM co_parent_invites WHERE device_id = ? OR expires_at_ms < ?').run(deviceId, nowMs);
+
+  let code = generateCoParentInviteCode();
+  for (let i = 0; i < 5; i += 1) {
+    const exists = db.prepare('SELECT 1 FROM co_parent_invites WHERE code = ?').get(code);
+    if (!exists) break;
+    code = generateCoParentInviteCode();
+  }
+  db.prepare(`
+    INSERT INTO co_parent_invites (code, owner_parent_id, device_id, expires_at_ms, claimed, created_at_ms)
+    VALUES (?, ?, ?, ?, 0, ?)
+  `).run(code, auth.userRow.id, deviceId, expiresAtMs, nowMs);
+
+  return reply.code(201).send({
+    code,
+    deviceId: device.id,
+    deviceName: device.name,
+    expiresAtMs,
+  });
+});
+
+fastify.delete('/api/v1/devices/:id/co-parents/:linkId', async (request, reply) => {
+  const auth = requireParent(request, reply);
+  if (!auth) return;
+  const deviceId = String(request.params.id || '');
+  const linkId = String(request.params.linkId || '');
+  const row = db.prepare(`
+    SELECT id, co_parent_id FROM co_parent_links
+    WHERE id = ? AND device_id = ? AND owner_parent_id = ?
+  `).get(linkId, deviceId, auth.userRow.id);
+  if (!row) {
+    return reply.code(404).send({ error: 'not_found', message: 'Co-parent link not found.' });
+  }
+  db.prepare('DELETE FROM co_parent_links WHERE id = ?').run(linkId);
+  sendToParent(row.co_parent_id, { type: 'coparent.revoked', deviceId });
+  return reply.code(204).send();
+});
+
+fastify.post(
+  '/api/v1/co-parents/accept',
+  { config: { rateLimit: { max: 10, timeWindow: '15 minutes' } } },
+  async (request, reply) => {
+    const auth = requireParent(request, reply);
+    if (!auth) return;
+    const code = String((request.body && request.body.code) || '').trim().toUpperCase();
+    if (!/^[A-Z0-9]{6}$/.test(code)) {
+      return reply.code(400).send({ error: 'invalid_code', message: 'Enter the 6-character co-parent invite code.' });
+    }
+    const nowMs = Date.now();
+    const acceptTx = db.transaction(() => {
+      const inv = db.prepare('SELECT * FROM co_parent_invites WHERE code = ?').get(code);
+      if (!inv || inv.claimed || inv.expires_at_ms <= nowMs) {
+        return { error: 'invalid_invite', status: 404, message: 'Invite code is invalid or expired.' };
+      }
+      if (inv.owner_parent_id === auth.userRow.id) {
+        return { error: 'self_invite', status: 400, message: 'You already own this child device.' };
+      }
+      const device = db.prepare('SELECT * FROM devices WHERE id = ? AND parent_id = ?')
+        .get(inv.device_id, inv.owner_parent_id);
+      if (!device) {
+        return { error: 'device_missing', status: 404, message: 'This child device is no longer paired.' };
+      }
+      db.prepare('UPDATE co_parent_invites SET claimed = 1 WHERE code = ?').run(code);
+      db.prepare(`
+        INSERT INTO co_parent_links (id, owner_parent_id, co_parent_id, device_id, status, created_at_ms)
+        VALUES (?, ?, ?, ?, 'active', ?)
+        ON CONFLICT(co_parent_id, device_id) DO UPDATE SET status = 'active'
+      `).run(crypto.randomUUID(), inv.owner_parent_id, auth.userRow.id, inv.device_id, nowMs);
+      return { device, ownerParentId: inv.owner_parent_id };
+    });
+
+    const result = acceptTx();
+    if (result.error) {
+      return reply.code(result.status).send({ error: result.error, message: result.message });
+    }
+    sendToParent(result.ownerParentId, {
+      type: 'coparent.joined',
+      deviceId: result.device.id,
+      coParentName: auth.userRow.name,
+      coParentEmail: auth.userRow.email,
+    });
+    return reply.code(201).send(buildDeviceDto(result.device, 'co_parent'));
+  },
+);
+
+fastify.delete('/api/v1/co-parents/leave/:deviceId', async (request, reply) => {
+  const auth = requireParent(request, reply);
+  if (!auth) return;
+  const deviceId = String(request.params.deviceId || '');
+  const info = db.prepare('DELETE FROM co_parent_links WHERE device_id = ? AND co_parent_id = ?')
+    .run(deviceId, auth.userRow.id);
+  if (info.changes === 0) {
+    return reply.code(404).send({ error: 'not_found', message: 'Shared child device not found.' });
+  }
+  return reply.code(204).send();
 });
 
 fastify.delete('/api/v1/devices/:id', async (request, reply) => {
@@ -1219,11 +1423,15 @@ fastify.get('/api/v1/alerts', async (request, reply) => {
   const rows = db.prepare(`
     SELECT * FROM safety_alerts
     WHERE parent_id = ?
+       OR device_id IN (SELECT device_id FROM co_parent_links WHERE co_parent_id = ? AND status = 'active')
     ORDER BY occurred_at_ms DESC
     LIMIT ?
-  `).all(auth.userRow.id, limit);
-  const unreadCount = db.prepare('SELECT COUNT(*) AS cnt FROM safety_alerts WHERE parent_id = ? AND is_read = 0')
-    .get(auth.userRow.id).cnt;
+  `).all(auth.userRow.id, auth.userRow.id, limit);
+  const unreadCount = db.prepare(`
+    SELECT COUNT(*) AS cnt FROM safety_alerts
+    WHERE (parent_id = ? OR device_id IN (SELECT device_id FROM co_parent_links WHERE co_parent_id = ? AND status = 'active'))
+      AND is_read = 0
+  `).get(auth.userRow.id, auth.userRow.id).cnt;
   return reply.send({
     alerts: rows.map(buildAlertDto),
     unreadCount,
@@ -1255,8 +1463,9 @@ fastify.post('/api/v1/devices/:id/lock', async (request, reply) => {
   const auth = requireEntitledParent(request, reply);
   if (!auth) return;
   const deviceId = String(request.params.id || '');
-  const row = db.prepare('SELECT * FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, auth.userRow.id);
-  if (!row) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
+  const access = getAccessibleDevice(deviceId, auth.userRow.id);
+  if (!access) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
+  const row = access.device;
 
   const body = request.body || {};
   const lockMessage = String(body.message || 'Phone locked by parent. Please return home or call immediately.')
@@ -1270,8 +1479,8 @@ fastify.post('/api/v1/devices/:id/lock', async (request, reply) => {
   db.prepare(`
     UPDATE devices
     SET is_locked = 1, lock_message = ?, lock_callback_number = ?, locked_at_ms = ?
-    WHERE id = ? AND parent_id = ?
-  `).run(lockMessage, callbackNumber, lockedAtMs, deviceId, auth.userRow.id);
+    WHERE id = ?
+  `).run(lockMessage, callbackNumber, lockedAtMs, deviceId);
 
   const delivered = sendToChild(deviceId, {
     type: 'device.lock',
@@ -1281,7 +1490,7 @@ fastify.post('/api/v1/devices/:id/lock', async (request, reply) => {
     lockedAtMs,
   });
 
-  sendToParent(auth.userRow.id, {
+  sendToDeviceParents(deviceId, row.parent_id, {
     type: 'lock.state',
     deviceId,
     isLocked: true,
@@ -1317,18 +1526,19 @@ fastify.post('/api/v1/devices/:id/unlock', async (request, reply) => {
   const auth = requireParent(request, reply);
   if (!auth) return;
   const deviceId = String(request.params.id || '');
-  const row = db.prepare('SELECT * FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, auth.userRow.id);
-  if (!row) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
+  const access = getAccessibleDevice(deviceId, auth.userRow.id);
+  if (!access) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
+  const row = access.device;
 
   const nowMs = Date.now();
   db.prepare(`
     UPDATE devices
     SET is_locked = 0, lock_message = NULL, lock_callback_number = NULL, locked_at_ms = 0
-    WHERE id = ? AND parent_id = ?
-  `).run(deviceId, auth.userRow.id);
+    WHERE id = ?
+  `).run(deviceId);
 
   const delivered = sendToChild(deviceId, { type: 'device.unlock', deviceId, unlockedAtMs: nowMs });
-  sendToParent(auth.userRow.id, {
+  sendToDeviceParents(deviceId, row.parent_id, {
     type: 'lock.state',
     deviceId,
     isLocked: false,
@@ -1344,9 +1554,9 @@ fastify.get('/api/v1/devices/:id/usage', async (request, reply) => {
   const auth = requireParent(request, reply);
   if (!auth) return;
   const deviceId = String(request.params.id || '');
-  const device = db.prepare('SELECT id, usage_access_granted FROM devices WHERE id = ? AND parent_id = ?')
-    .get(deviceId, auth.userRow.id);
-  if (!device) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
+  const access = getAccessibleDevice(deviceId, auth.userRow.id);
+  if (!access) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
+  const device = access.device;
 
   const requestedDate = String((request.query && request.query.date) || '').trim();
   const row = /^\d{4}-\d{2}-\d{2}$/.test(requestedDate)
@@ -1388,8 +1598,8 @@ fastify.get('/api/v1/devices/:id/location/history', async (request, reply) => {
   const auth = requireParent(request, reply);
   if (!auth) return;
   const deviceId = String(request.params.id || '');
-  const device = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, auth.userRow.id);
-  if (!device) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
+  const access = getAccessibleDevice(deviceId, auth.userRow.id);
+  if (!access) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
 
   const range = String((request.query && request.query.range) || '24h');
   const sinceMs = range === 'today' ? Date.now() - 12 * 3_600_000 : Date.now() - 24 * 3_600_000;
@@ -1420,8 +1630,8 @@ fastify.get('/api/v1/devices/:id/safe-zones', async (request, reply) => {
   const auth = requireParent(request, reply);
   if (!auth) return;
   const deviceId = String(request.params.id || '');
-  const device = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, auth.userRow.id);
-  if (!device) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
+  const access = getAccessibleDevice(deviceId, auth.userRow.id);
+  if (!access) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
 
   const rows = db.prepare('SELECT * FROM safe_zones WHERE device_id = ? ORDER BY created_at_ms DESC').all(deviceId);
   return reply.send(rows.map(buildSafeZoneDto));
@@ -1431,8 +1641,9 @@ fastify.post('/api/v1/devices/:id/safe-zones', async (request, reply) => {
   const auth = requireEntitledParent(request, reply);
   if (!auth) return;
   const deviceId = String(request.params.id || '');
-  const device = db.prepare('SELECT * FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, auth.userRow.id);
-  if (!device) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
+  const access = getAccessibleDevice(deviceId, auth.userRow.id);
+  if (!access) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
+  const device = access.device;
 
   const body = request.body || {};
   const name = String(body.name || '').trim().slice(0, 60);
@@ -1471,8 +1682,8 @@ fastify.patch('/api/v1/devices/:id/safe-zones/:zoneId', async (request, reply) =
   if (!auth) return;
   const deviceId = String(request.params.id || '');
   const zoneId = String(request.params.zoneId || '');
-  const device = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, auth.userRow.id);
-  if (!device) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
+  const access = getAccessibleDevice(deviceId, auth.userRow.id);
+  if (!access) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
 
   const existing = db.prepare('SELECT * FROM safe_zones WHERE id = ? AND device_id = ?').get(zoneId, deviceId);
   if (!existing) return reply.code(404).send({ error: 'not_found', message: 'Safe zone not found.' });
@@ -1499,8 +1710,8 @@ fastify.delete('/api/v1/devices/:id/safe-zones/:zoneId', async (request, reply) 
   if (!auth) return;
   const deviceId = String(request.params.id || '');
   const zoneId = String(request.params.zoneId || '');
-  const device = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, auth.userRow.id);
-  if (!device) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
+  const access = getAccessibleDevice(deviceId, auth.userRow.id);
+  if (!access) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
 
   const info = db.prepare('DELETE FROM safe_zones WHERE id = ? AND device_id = ?').run(zoneId, deviceId);
   if (info.changes === 0) return reply.code(404).send({ error: 'not_found', message: 'Safe zone not found.' });
@@ -1799,7 +2010,7 @@ fastify.post('/api/v1/child/heartbeat', async (request, reply) => {
     deviceId, parentId,
   );
 
-  sendToParent(parentId, {
+  sendToDeviceParents(deviceId, parentId, {
     type: 'device.status',
     deviceId,
     isOnline: Boolean(isOnline),
@@ -1862,7 +2073,7 @@ fastify.post('/api/v1/child/lock-ack', async (request, reply) => {
       SET is_locked = 0, lock_message = NULL, lock_callback_number = NULL, locked_at_ms = 0
       WHERE id = ? AND parent_id = ?
     `).run(deviceId, parentId);
-    sendToParent(parentId, {
+    sendToDeviceParents(deviceId, parentId, {
       type: 'lock.state',
       deviceId,
       isLocked: false,
@@ -1925,7 +2136,7 @@ fastify.post(
         updated_at_ms = excluded.updated_at_ms
     `).run(crypto.randomUUID(), deviceId, reportDate, totalScreenTimeMs, JSON.stringify(entries), nowMs);
 
-    sendToParent(parentId, {
+    sendToDeviceParents(deviceId, parentId, {
       type: 'usage.updated',
       deviceId,
       reportDate,
@@ -1966,7 +2177,7 @@ fastify.post('/api/v1/child/location', async (request, reply) => {
     WHERE id = ? AND parent_id = ?
   `).run(lat, lng, accuracy, speed, addressLabel, recordedAtMs, Date.now(), deviceId, parentId);
 
-  sendToParent(parentId, {
+  sendToDeviceParents(deviceId, parentId, {
     type: 'location.update',
     deviceId,
     latitude: lat,
@@ -2046,7 +2257,7 @@ fastify.post(
       VALUES (?, ?, ?, ?, ?, ?)
     `).run(deviceId, packageName, appLabel, title, textPreview, postedAtMs);
 
-    sendToParent(parentId, {
+    sendToDeviceParents(deviceId, parentId, {
       type: 'notification.new',
       id: Number(info.lastInsertRowid),
       deviceId,
@@ -2065,8 +2276,8 @@ fastify.get('/api/v1/devices/:id/notifications', async (request, reply) => {
   const auth = requireParent(request, reply);
   if (!auth) return;
   const deviceId = String(request.params.id || '');
-  const device = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, auth.userRow.id);
-  if (!device) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
+  const access = getAccessibleDevice(deviceId, auth.userRow.id);
+  if (!access) return reply.code(404).send({ error: 'not_found', message: 'Device not found.' });
 
   const limit = Math.max(1, Math.min(100, Number((request.query && request.query.limit) || 50)));
   const rows = db.prepare(`
@@ -2126,8 +2337,8 @@ fastify.get('/ws/signal', { websocket: true }, (socket, req) => {
       try {
         const msg = JSON.parse(raw.toString('utf8'));
         const deviceId = String(msg.deviceId || '');
-        const owns = db.prepare('SELECT id FROM devices WHERE id = ? AND parent_id = ?').get(deviceId, parentId);
-        if (!owns) return;
+        const access = getAccessibleDevice(deviceId, parentId);
+        if (!access) return;
 
         const allowedTypes = new Set([
           'stream.request',
@@ -2180,7 +2391,7 @@ fastify.get('/ws/signal', { websocket: true }, (socket, req) => {
   const nowMs = Date.now();
   db.prepare('UPDATE devices SET is_online = 1, last_seen_at_ms = ? WHERE id = ?').run(nowMs, deviceId);
   const fresh = db.prepare('SELECT * FROM devices WHERE id = ?').get(deviceId);
-  sendToParent(parentId, {
+  sendToDeviceParents(deviceId, parentId, {
     type: 'device.status',
     deviceId,
     isOnline: true,
@@ -2207,7 +2418,7 @@ fastify.get('/ws/signal', { websocket: true }, (socket, req) => {
         'lock.state',
       ]);
       if (!allowedTypes.has(msg.type)) return;
-      sendToParent(parentId, { ...msg, deviceId });
+      sendToDeviceParents(deviceId, parentId, { ...msg, deviceId });
     } catch {
       // Ignore malformed frames
     }
@@ -2221,7 +2432,7 @@ fastify.get('/ws/signal', { websocket: true }, (socket, req) => {
     db.prepare('UPDATE devices SET is_online = 0, last_seen_at_ms = ? WHERE id = ?').run(offMs, deviceId);
     const current = db.prepare('SELECT * FROM devices WHERE id = ?').get(deviceId);
     if (current) {
-      sendToParent(parentId, {
+      sendToDeviceParents(deviceId, parentId, {
         type: 'device.status',
         deviceId,
         isOnline: false,
@@ -2247,6 +2458,7 @@ setInterval(() => {
     db.prepare('DELETE FROM safety_alerts WHERE occurred_at_ms < ?').run(alertCutoff);
     db.prepare('DELETE FROM device_usage_reports WHERE updated_at_ms < ?').run(alertCutoff);
     db.prepare('DELETE FROM pairing_codes WHERE expires_at_ms < ?').run(nowMs);
+    db.prepare('DELETE FROM co_parent_invites WHERE expires_at_ms < ?').run(nowMs);
     db.prepare('DELETE FROM emergency_unlock_codes WHERE expires_at_ms < ?').run(nowMs);
     db.prepare('DELETE FROM email_otps WHERE expires_at_ms < ?').run(nowMs - 86_400_000);
     db.prepare('DELETE FROM refresh_tokens WHERE expires_at_ms < ? OR revoked = 1').run(nowMs - 86_400_000);

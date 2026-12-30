@@ -530,16 +530,18 @@ private fun ChildDeviceCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            IconButton(
-                onClick = onRequestUnpair,
-                modifier = Modifier.testTag("unpair_${device.id}"),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.DeleteOutline,
-                    contentDescription = "Unpair ${device.name}",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
+            if (device.isOwner) {
+                IconButton(
+                    onClick = onRequestUnpair,
+                    modifier = Modifier.testTag("unpair_${device.id}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = "Unpair ${device.name}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
 
@@ -603,6 +605,20 @@ private fun ChildDeviceCard(
                         } else {
                             MaterialTheme.colorScheme.onTertiaryContainer
                         },
+                    )
+                }
+            }
+            if (!device.isOwner) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                ) {
+                    Text(
+                        text = "Shared",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                 }
             }

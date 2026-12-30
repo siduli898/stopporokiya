@@ -74,6 +74,23 @@ data class ChildDevice(
     val lockMessage: String? = null,
     val lockCallbackNumber: String? = null,
     val lockedAtMs: Long = 0L,
+    val accessRole: String = "owner",
+    val isOwner: Boolean = true,
+)
+
+data class CoParentLink(
+    val id: String,
+    val coParentId: String,
+    val name: String,
+    val email: String,
+    val createdAtMs: Long,
+)
+
+data class CoParentInvite(
+    val code: String,
+    val deviceId: String,
+    val deviceName: String,
+    val expiresAtMs: Long,
 )
 
 data class LocationPoint(

@@ -1206,6 +1206,122 @@ class NirapodRepository(
         return signaling.requestUsageReport(deviceId)
     }
 
+    suspend fun getCoParents(deviceId: String): UiResult<List<com.example.data.model.CoParentLink>> =
+        withContext(Dispatchers.IO) {
+            val url = prefs.getVpsUrl()
+            if (url.isBlank()) return@withContext UiResult.Error("Not connected to server.")
+            runCatching {
+                val response = clientFactory.getService(url).getCoParents(deviceId)
+                if (response.isSuccessful && response.body() != null) {
+                    UiResult.Success(
+                        response.body()!!.map {
+                            com.example.data.model.CoParentLink(
+                                id = it.id,
+                                coParentId = it.coParentId,
+                                name = it.name,
+                                email = it.email,
+                                createdAtMs = it.createdAtMs,
+                            )
+                        },
+                    )
+                } else {
+                    UiResult.Error(
+                        clientFactory.parseError(response.errorBody()?.string(), "Could not load co-parents."),
+                        response.code(),
+                    )
+                }
+            }.getOrElse { ex -> UiResult.Error(friendlyNetworkError(ex)) }
+        }
+
+    suspend fun createCoParentInvite(deviceId: String): UiResult<com.example.data.model.CoParentInvite> =
+        withContext(Dispatchers.IO) {
+            val url = prefs.getVpsUrl()
+            if (url.isBlank()) return@withContext UiResult.Error("Not connected to server.")
+            runCatching {
+                val response = clientFactory.getService(url).createCoParentInvite(deviceId)
+                if (response.isSuccessful && response.body() != null) {
+                    val b = response.body()!!
+                    UiResult.Success(
+                        com.example.data.model.CoParentInvite(
+                            code = b.code,
+                            deviceId = b.deviceId,
+                            deviceName = b.deviceName,
+                            expiresAtMs = b.expiresAtMs,
+                        ),
+                    )
+                } else {
+                    UiResult.Error(
+                        clientFactory.parseError(response.errorBody()?.string(), "Could not create invite code."),
+                        response.code(),
+                    )
+                }
+            }.getOrElse { ex -> UiResult.Error(friendlyNetworkError(ex)) }
+        }
+
+    suspend fun revokeCoParent(deviceId: String, linkId: String): UiResult<Unit> =
+        withContext(Dispatchers.IO) {
+            val url = prefs.getVpsUrl()
+            if (url.isBlank()) return@withContext UiResult.Error("Not connected to server.")
+            runCatching {
+                val response = clientFactory.getService(url).revokeCoParent(deviceId, linkId)
+                if (response.isSuccessful) {
+                    UiResult.Success(Unit)
+                } else {
+                    UiResult.Error(
+                        clientFactory.parseError(response.errorBody()?.string(), "Could not remove co-parent."),
+                        response.code(),
+                    )
+                }
+            }.getOrElse { ex -> UiResult.Error(friendlyNetworkError(ex)) }
+        }
+
+    suspend fun acceptCoParentInvite(code: String): UiResult<ChildDevice> =
+        withContext(Dispatchers.IO) {
+            val url = prefs.getVpsUrl()
+            if (url.isBlank()) return@withContext UiResult.Error("Not connected to server.")
+            runCatching {
+                val response = clientFactory.getService(url)
+                    .acceptCoParentInvite(com.example.data.remote.AcceptCoParentInviteRequest(code.trim().uppercase()))
+                if (response.isSuccessful && response.body() != null) {
+                    val entity = response.body()!!.toEntity()
+                    db.deviceDao().upsert(entity)
+                    db.activityEventDao().insert(
+                        ActivityEventEntity(
+                            deviceId = entity.id,
+                            category = "co_parent",
+                            title = "Joined shared device",
+                            detail = "${entity.name} is now available for co-parent monitoring.",
+                            createdAt = System.currentTimeMillis(),
+                        ),
+                    )
+                    UiResult.Success(entity.toDomain())
+                } else {
+                    UiResult.Error(
+                        clientFactory.parseError(response.errorBody()?.string(), "Invalid or expired invite code."),
+                        response.code(),
+                    )
+                }
+            }.getOrElse { ex -> UiResult.Error(friendlyNetworkError(ex)) }
+        }
+
+    suspend fun leaveSharedDevice(deviceId: String): UiResult<Unit> =
+        withContext(Dispatchers.IO) {
+            val url = prefs.getVpsUrl()
+            if (url.isBlank()) return@withContext UiResult.Error("Not connected to server.")
+            runCatching {
+                val response = clientFactory.getService(url).leaveSharedDevice(deviceId)
+                if (response.isSuccessful) {
+                    db.deviceDao().deleteById(deviceId)
+                    UiResult.Success(Unit)
+                } else {
+                    UiResult.Error(
+                        clientFactory.parseError(response.errorBody()?.string(), "Could not leave shared device."),
+                        response.code(),
+                    )
+                }
+            }.getOrElse { ex -> UiResult.Error(friendlyNetworkError(ex)) }
+        }
+
     suspend fun setOnboardingCompleted(completed: Boolean = true) {
         prefs.setOnboardingCompleted(completed)
     }
@@ -1295,6 +1411,8 @@ class NirapodRepository(
         lockMessage = lockMessage,
         lockCallbackNumber = lockCallbackNumber,
         lockedAtMs = lockedAtMs,
+        accessRole = accessRole,
+        isOwner = isOwner,
     )
 
     private fun LicenseDto.toDomain(): LicenseInfo {

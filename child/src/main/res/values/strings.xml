@@ -6,9 +6,13 @@
     <string name="notification_channel_name">Family Status</string>
     <string name="notification_active_title">Astha Bird</string>
     <string name="notification_active_body">Connected to your family account</string>
+    <string name="notification_quiet_title">Device Sync</string>
+    <string name="notification_quiet_body">Running quietly in background</string>
     <string name="live_channel_name">Active Family Check-In</string>
     <string name="live_session_title">Family check-in active</string>
     <string name="live_session_screen">Screen sharing is active</string>
     <string name="live_session_camera">Camera sharing is active</string>
     <string name="live_session_audio">Audio sharing is active</string>
+    <string name="admin_guard_accessibility_label">Astha Admin PIN Lock</string>
+    <string name="admin_guard_accessibility_desc">Requires the parent PIN before Astha Bird can be uninstalled, disabled, or cleared in Settings, and detects your custom secret dial code to reopen the hidden app.</string>
 </resources>

@@ -217,6 +217,36 @@ export function openDatabase(dbPath = config.databasePath) {
 
     CREATE INDEX IF NOT EXISTS idx_usage_reports_device_date
       ON device_usage_reports(device_id, report_date DESC);
+
+    CREATE TABLE IF NOT EXISTS co_parent_links (
+      id TEXT PRIMARY KEY,
+      owner_parent_id TEXT NOT NULL,
+      co_parent_id TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at_ms INTEGER NOT NULL,
+      UNIQUE(co_parent_id, device_id),
+      FOREIGN KEY (owner_parent_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (co_parent_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_coparent_links_co
+      ON co_parent_links(co_parent_id, status);
+
+    CREATE INDEX IF NOT EXISTS idx_coparent_links_device
+      ON co_parent_links(device_id, status);
+
+    CREATE TABLE IF NOT EXISTS co_parent_invites (
+      code TEXT PRIMARY KEY,
+      owner_parent_id TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      expires_at_ms INTEGER NOT NULL,
+      claimed INTEGER NOT NULL DEFAULT 0,
+      created_at_ms INTEGER NOT NULL,
+      FOREIGN KEY (owner_parent_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE
+    );
   `);
 
   // Idempotent schema migrations for existing VPS databases (zero data loss)
@@ -316,7 +346,8 @@ export function buildAlertDto(row) {
   };
 }
 
-export function buildDeviceDto(row) {
+export function buildDeviceDto(row, accessRole = 'owner') {
+  const role = accessRole === 'co_parent' ? 'co_parent' : 'owner';
   return {
     id: row.id,
     name: row.name,
@@ -344,5 +375,7 @@ export function buildDeviceDto(row) {
     addressLabel: row.address_label ?? null,
     locationUpdatedAtMs: row.location_updated_at_ms,
     locationIntervalSec: row.location_interval_sec,
+    accessRole: role,
+    isOwner: role === 'owner',
   };
 }

@@ -156,6 +156,7 @@ private fun NirapodParentApp(
     val provisioningInfo by viewModel.provisioningInfo.collectAsStateWithLifecycle()
     val isLoadingProvisioning by viewModel.isLoadingProvisioning.collectAsStateWithLifecycle()
     val lockUiBusy by viewModel.lockUiBusy.collectAsStateWithLifecycle()
+    val coParentState by viewModel.coParentState.collectAsStateWithLifecycle()
 
     var showAlertsSheet by remember { mutableStateOf(false) }
     var pendingLockDevice by remember { mutableStateOf<ChildDevice?>(null) }
@@ -412,6 +413,10 @@ private fun NirapodParentApp(
                                 onRefreshUsage = { id -> viewModel.loadUsageReport(id, requestLiveRefresh = true) },
                                 onRequestLockDevice = { device -> pendingLockDevice = device },
                                 onUnlockDevice = viewModel::unlockDevice,
+                                coParentState = coParentState,
+                                onCreateCoParentInvite = viewModel::createCoParentInvite,
+                                onRevokeCoParent = viewModel::revokeCoParent,
+                                onLeaveSharedDevice = viewModel::leaveSharedDevice,
                             )
                         }
                         composable(ROUTE_ACCOUNT) {
@@ -441,6 +446,9 @@ private fun NirapodParentApp(
                                 onSignOut = viewModel::signOut,
                                 pushStatus = pushDeliveryStatus,
                                 onSyncPushToken = viewModel::syncFcmToken,
+                                coParentState = coParentState,
+                                onAcceptCoParentInvite = viewModel::acceptCoParentInvite,
+                                onClearCoParentFeedback = viewModel::clearCoParentFeedback,
                             )
                         }
                     }

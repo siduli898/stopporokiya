@@ -16,6 +16,8 @@ import com.example.data.model.AppUpdateInfo
 import com.example.data.model.AuthSession
 import com.example.data.model.ChildDevice
 import com.example.data.model.ChildNotification
+import com.example.data.model.CoParentInvite
+import com.example.data.model.CoParentLink
 import com.example.data.model.ConnectionState
 import com.example.data.model.DailyUsageReport
 import com.example.data.model.EmergencyUnlockCode
@@ -133,6 +135,16 @@ data class VerifyEmailUiState(
     val isResending: Boolean = false,
     val resendCooldownSec: Int = 0,
     val message: String? = null,
+    val isError: Boolean = false,
+)
+
+data class CoParentUiState(
+    val isLoading: Boolean = false,
+    val isBusy: Boolean = false,
+    val coParents: List<CoParentLink> = emptyList(),
+    val activeInvite: CoParentInvite? = null,
+    val inviteRemainingSec: Int = 0,
+    val feedbackMessage: String? = null,
     val isError: Boolean = false,
 )
 
@@ -331,6 +343,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _lockUiBusy = MutableStateFlow(false)
     val lockUiBusy: StateFlow<Boolean> = _lockUiBusy.asStateFlow()
 
+    private val _coParentState = MutableStateFlow(CoParentUiState())
+    val coParentState: StateFlow<CoParentUiState> = _coParentState.asStateFlow()
+
     private val _snackbar = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val snackbar: SharedFlow<String> = _snackbar.asSharedFlow()
 
@@ -338,6 +353,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var sessionTimerJob: Job? = null
     private var unlockTimerJob: Job? = null
     private var resendCooldownJob: Job? = null
+    private var coParentInviteTimerJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -379,6 +395,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     refreshNotifications(id)
                     refreshSafeZones(id)
                     loadUsageReport(id, requestLiveRefresh = false)
+                    val target = devices.value.firstOrNull { it.id == id }
+                    if (target?.isOwner == true) {
+                        loadCoParents(id)
+                    } else {
+                        coParentInviteTimerJob?.cancel()
+                        _coParentState.value = CoParentUiState()
+                    }
                 }
             }
         }
@@ -500,6 +523,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (event.deviceId == _selectedDeviceId.value) {
                             loadUsageReport(event.deviceId, requestLiveRefresh = false)
                         }
+                    }
+                    is SignalEvent.CoParentJoined -> {
+                        val label = event.coParentName.ifBlank { event.coParentEmail }.ifBlank { "A co-parent" }
+                        _snackbar.tryEmit("$label joined as a co-parent.")
+                        if (event.deviceId == _selectedDeviceId.value) {
+                            loadCoParents(event.deviceId)
+                        }
+                    }
+                    is SignalEvent.CoParentRevoked -> {
+                        _snackbar.tryEmit("Access to a shared child device was removed.")
+                        refreshDevices()
                     }
                     else -> Unit
                 }
@@ -1589,6 +1623,149 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun loadCoParents(deviceId: String) {
+        viewModelScope.launch {
+            _coParentState.value = _coParentState.value.copy(isLoading = true)
+            when (val res = repository.getCoParents(deviceId)) {
+                is UiResult.Success -> {
+                    _coParentState.value = _coParentState.value.copy(
+                        isLoading = false,
+                        coParents = res.data,
+                    )
+                }
+                is UiResult.Error -> {
+                    _coParentState.value = _coParentState.value.copy(
+                        isLoading = false,
+                    )
+                }
+            }
+        }
+    }
+
+    fun createCoParentInvite(deviceId: String) {
+        viewModelScope.launch {
+            coParentInviteTimerJob?.cancel()
+            _coParentState.value = _coParentState.value.copy(
+                isBusy = true,
+                feedbackMessage = null,
+                isError = false,
+            )
+            when (val res = repository.createCoParentInvite(deviceId)) {
+                is UiResult.Success -> {
+                    val invite = res.data
+                    _coParentState.value = _coParentState.value.copy(
+                        isBusy = false,
+                        activeInvite = invite,
+                        feedbackMessage = "Share this 6-character code with the co-parent.",
+                        isError = false,
+                    )
+                    coParentInviteTimerJob = launch {
+                        while (true) {
+                            val remain = ((invite.expiresAtMs - System.currentTimeMillis()) / 1000L)
+                                .toInt()
+                                .coerceAtLeast(0)
+                            _coParentState.value = _coParentState.value.copy(inviteRemainingSec = remain)
+                            if (remain == 0) break
+                            delay(1_000L)
+                        }
+                    }
+                }
+                is UiResult.Error -> {
+                    _coParentState.value = _coParentState.value.copy(
+                        isBusy = false,
+                        feedbackMessage = res.message,
+                        isError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun revokeCoParent(deviceId: String, linkId: String) {
+        viewModelScope.launch {
+            _coParentState.value = _coParentState.value.copy(isBusy = true, feedbackMessage = null)
+            when (val res = repository.revokeCoParent(deviceId, linkId)) {
+                is UiResult.Success -> {
+                    _coParentState.value = _coParentState.value.copy(
+                        isBusy = false,
+                        coParents = _coParentState.value.coParents.filterNot { it.id == linkId },
+                        feedbackMessage = "Co-parent access removed.",
+                        isError = false,
+                    )
+                }
+                is UiResult.Error -> {
+                    _coParentState.value = _coParentState.value.copy(
+                        isBusy = false,
+                        feedbackMessage = res.message,
+                        isError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun acceptCoParentInvite(code: String, onSuccess: () -> Unit = {}) {
+        val clean = code.trim().uppercase()
+        if (!clean.matches(Regex("^[A-Z0-9]{6}$"))) {
+            _coParentState.value = _coParentState.value.copy(
+                feedbackMessage = "Enter the 6-character invite code.",
+                isError = true,
+            )
+            return
+        }
+        viewModelScope.launch {
+            _coParentState.value = _coParentState.value.copy(
+                isBusy = true,
+                feedbackMessage = null,
+                isError = false,
+            )
+            when (val res = repository.acceptCoParentInvite(clean)) {
+                is UiResult.Success -> {
+                    _selectedDeviceId.value = res.data.id
+                    _coParentState.value = _coParentState.value.copy(
+                        isBusy = false,
+                        feedbackMessage = null,
+                        isError = false,
+                    )
+                    _snackbar.tryEmit("Now monitoring ${res.data.name} as a co-parent.")
+                    refreshDevices()
+                    onSuccess()
+                }
+                is UiResult.Error -> {
+                    _coParentState.value = _coParentState.value.copy(
+                        isBusy = false,
+                        feedbackMessage = res.message,
+                        isError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun leaveSharedDevice(deviceId: String) {
+        viewModelScope.launch {
+            _coParentState.value = _coParentState.value.copy(isBusy = true, feedbackMessage = null)
+            when (val res = repository.leaveSharedDevice(deviceId)) {
+                is UiResult.Success -> {
+                    _coParentState.value = CoParentUiState()
+                    _snackbar.tryEmit("Left shared child device.")
+                    refreshDevices()
+                }
+                is UiResult.Error -> {
+                    _coParentState.value = _coParentState.value.copy(
+                        isBusy = false,
+                        feedbackMessage = res.message,
+                        isError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearCoParentFeedback() {
+        _coParentState.value = _coParentState.value.copy(feedbackMessage = null, isError = false)
+    }
+
     fun emitMessage(message: String) {
         _snackbar.tryEmit(message)
     }
@@ -1598,6 +1775,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         sessionTimerJob?.cancel()
         unlockTimerJob?.cancel()
         resendCooldownJob?.cancel()
+        coParentInviteTimerJob?.cancel()
         webRtc.releaseSession()
         resetAudioRoute()
         super.onCleared()

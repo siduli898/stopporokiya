@@ -80,6 +80,7 @@ import com.example.ui.components.SoftSurfaceCard
 import com.example.ui.components.rememberNirapodHaptics
 import com.example.ui.theme.TabularNumericStyle
 import com.example.ui.theme.ambientSageBackdrop
+import com.example.ui.viewmodel.CoParentUiState
 import com.example.ui.viewmodel.GuardUiState
 
 @Composable
@@ -103,6 +104,10 @@ fun GuardScreen(
     onRefreshUsage: (String) -> Unit = {},
     onRequestLockDevice: (ChildDevice) -> Unit = {},
     onUnlockDevice: (String) -> Unit = {},
+    coParentState: CoParentUiState = CoParentUiState(),
+    onCreateCoParentInvite: (String) -> Unit = {},
+    onRevokeCoParent: (String, String) -> Unit = { _, _ -> },
+    onLeaveSharedDevice: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val haptics = rememberNirapodHaptics()
@@ -319,8 +324,16 @@ fun GuardScreen(
                                 haptics.confirm()
                                 onToggleAntiUninstall(device.id, enabled)
                             },
-                            enabled = !guardState.isUpdating,
+                            enabled = device.isOwner && !guardState.isUpdating,
                             modifier = Modifier.testTag("anti_uninstall_switch"),
+                        )
+                    }
+                    if (!device.isOwner) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Anti-uninstall lock, PIN, and emergency unlock are managed by the primary parent.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -433,7 +446,18 @@ fun GuardScreen(
                     onRefresh = { onRefreshUsage(device.id) },
                 )
 
-                // Child Protection PIN Card (launches custom animated 3x4 keypad sheet)
+                // Co-Parent Monitoring Card
+                CoParentSharingCard(
+                    device = device,
+                    state = coParentState,
+                    onCreateInvite = onCreateCoParentInvite,
+                    onRevokeCoParent = onRevokeCoParent,
+                    onLeaveSharedDevice = onLeaveSharedDevice,
+                    onShowMessage = onShowMessage,
+                )
+
+                // Child Protection PIN Card (owner only)
+                if (device.isOwner) {
                 SoftSurfaceCard {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -595,6 +619,7 @@ fun GuardScreen(
                         Text(stringResource(R.string.action_emergency_unlock))
                     }
                 }
+                }
 
                 // Live Child Notifications Card with Search & App Filter Chips
                 SoftSurfaceCard(
@@ -633,7 +658,7 @@ fun GuardScreen(
                                 modifier = Modifier.size(20.dp),
                             )
                         }
-                        if (notifications.isNotEmpty()) {
+                        if (device.isOwner && notifications.isNotEmpty()) {
                             TextButton(
                                 onClick = {
                                     haptics.reject()
